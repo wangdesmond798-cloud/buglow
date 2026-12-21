@@ -12,11 +12,19 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Cursor 无头执行器骨架。
- * 默认关闭（CURSOR_ENABLED=false），不会修改任何代码。启用后优先使用任务携带的项目本地工作副本路径，未配置时回退全局 ai.cursor.workspace。
+ * Cursor 无头执行器。
+ * 默认关闭（CURSOR_ENABLED=false），不会修改任何代码。
+ * 两种调用模式：
+ *   1. bridge 模式（推荐）：配置 ai.cursor.bridge-script 指向 cursor-cli-bridge 的 cursor_agent.py，
+ *      由脚本复用本机 Cursor IDE 登录态（解密 token 注入 CURSOR_AUTH_TOKEN），无需单独登录或 API key；
+ *   2. 直连模式：未配置 bridge 时，直接调用 ai.cursor.command（默认 agent），要求 CLI 本身已登录。
+ * 优先使用任务携带的项目本地工作副本路径，未配置时回退全局 ai.cursor.workspace。
  */
 @Slf4j
 @Component
@@ -31,6 +39,12 @@ public class CursorCliExecutor {
     private long timeoutSeconds;
     @Value("${ai.cursor.workspace:}")
     private String workspace;
+    @Value("${ai.cursor.bridge-script:}")
+    private String bridgeScript;
+    @Value("${ai.cursor.python:python}")
+    private String python;
+    @Value("${ai.cursor.model:composer-2.5}")
+    private String model;
 
     public boolean isEnabled() {
         return enabled;
@@ -59,35 +73,66 @@ public class CursorCliExecutor {
         if (effectiveWorkspace == null || effectiveWorkspace.isBlank()) {
             throw new BizException("请先配置项目本地工作副本路径，或配置 ai.cursor.workspace");
         }
-        Path promptFile;
-        try {
-            promptFile = Files.createTempFile("bugflow-prompt-", ".txt");
-            Files.writeString(promptFile, prompt, StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new BizException("写入提示词临时文件失败: " + e.getMessage());
+        if (prompt == null || prompt.isBlank()) {
+            throw new BizException("任务提示词为空，无法调用 Cursor");
         }
-        ProcessBuilder pb = new ProcessBuilder(command, "-p", "--force", "--output-format", "json", prompt)
-                .directory(Path.of(effectiveWorkspace).toFile())
-                .redirectErrorStream(true);
+
+        boolean useBridge = bridgeScript != null && !bridgeScript.isBlank();
+        List<String> cmd = useBridge ? buildBridgeCommand(prompt, effectiveWorkspace)
+                : buildDirectCommand(prompt);
+        log.info("调用 Cursor {} 工作副本={} 模型={}", useBridge ? "bridge 模式" : "直连模式",
+                effectiveWorkspace, useBridge ? model : command);
+
         try {
+            ProcessBuilder pb = new ProcessBuilder(cmd)
+                    .directory(Path.of(effectiveWorkspace).toFile())
+                    .redirectErrorStream(true);
             Process process = pb.start();
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
-                throw new BizException("Cursor 执行超时");
+                throw new BizException("Cursor 执行超时（" + timeoutSeconds + " 秒）");
+            }
+            int exitCode = process.exitValue();
+            if (exitCode != 0) {
+                log.warn("Cursor 执行返回非零退出码={} 输出摘要={}", exitCode,
+                        output.length() > 500 ? output.substring(0, 500) : output);
             }
             return output;
         } catch (IOException e) {
-            throw new BizException("调用 Cursor CLI 失败: " + e.getMessage() + "（请检查 ai.cursor.command 与 PATH）");
+            throw new BizException("调用 Cursor 失败: " + e.getMessage()
+                    + "（bridge 模式请检查 ai.cursor.python / ai.cursor.bridge-script，直连模式请检查 ai.cursor.command 与 PATH）");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BizException("Cursor 执行被中断");
-        } finally {
-            try {
-                Files.deleteIfExists(promptFile);
-            } catch (IOException ignored) {
-                log.debug("清理临时提示词文件失败");
-            }
         }
+    }
+
+    /** bridge 模式：python cursor_agent.py --workspace W --model M --output-format json --force --timeout T --prompt P */
+    private List<String> buildBridgeCommand(String prompt, String effectiveWorkspace) {
+        Path script = Path.of(bridgeScript);
+        if (!Files.isRegularFile(script)) {
+            throw new BizException("Cursor bridge 脚本不存在: " + bridgeScript);
+        }
+        List<String> cmd = new ArrayList<>();
+        cmd.add(python);
+        cmd.add(bridgeScript);
+        cmd.add("--workspace");
+        cmd.add(effectiveWorkspace);
+        cmd.add("--model");
+        cmd.add(model);
+        cmd.add("--output-format");
+        cmd.add("json");
+        cmd.add("--force");
+        cmd.add("--timeout");
+        cmd.add(String.valueOf(timeoutSeconds));
+        cmd.add("--prompt");
+        cmd.add(prompt);
+        return cmd;
+    }
+
+    /** 直连模式：agent -p --force --output-format json prompt */
+    private List<String> buildDirectCommand(String prompt) {
+        return new ArrayList<>(Arrays.asList(command, "-p", "--force", "--output-format", "json", prompt));
     }
 }

@@ -29,6 +29,11 @@ zentao:
 ai:
   cursor:
     enabled: ${CURSOR_ENABLED:true}
+    # bridge 模式（推荐）：复用本机 Cursor IDE 登录态，无需单独登录或 API key。留空则回退直连 command。
+    bridge-script: ${CURSOR_BRIDGE_SCRIPT:C:/Users/Administrator/WorkBuddy/Claw/cursor-cli-bridge/scripts/cursor_agent.py}
+    python: ${CURSOR_PYTHON:C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.exe}
+    model: ${CURSOR_MODEL:composer-2.5}
+    # 直连模式（bridge-script 留空时生效）：要求 CLI 本身已登录
     command: ${CURSOR_COMMAND:agent}
     timeout-seconds: ${CURSOR_TIMEOUT:600}
 

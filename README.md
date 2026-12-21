@@ -234,13 +234,19 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 5. 在该目录调用 Cursor CLI 执行修复；
 6. 收集变更文件、提交列表、测试结论与耗时，回写修复任务和缺陷修复状态。
 
-启用条件（后端环境变量，重启后生效）：
+启用条件（后端环境变量，重启后生效）。默认走 **bridge 模式**，复用本机 Cursor IDE 登录态，无需 CLI 单独登录或 API key：
 
 ```bash
 CURSOR_ENABLED=true
-CURSOR_COMMAND=agent        # 本机 cursor-agent 可执行文件，需在 PATH 中
+CURSOR_BRIDGE_SCRIPT=C:/Users/Administrator/WorkBuddy/Claw/cursor-cli-bridge/scripts/cursor_agent.py  # 默认已填
+CURSOR_PYTHON=C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.exe          # 默认已填
+CURSOR_MODEL=composer-2.5   # 默认已填，走订阅额度
 CURSOR_TIMEOUT=600          # 单任务超时秒数
 ```
+
+bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd` 存在）；② `python -m pip install cryptography`；③ Cursor IDE 处于登录态——bridge 会从 IDE 加密存储现取现解 token 注入 `CURSOR_AUTH_TOKEN`，明文不落盘。可用 `python <bridge脚本> --check` 验证凭证（显示 `Logged in as ...` 即就绪）。
+
+若不用 bridge，可把它留空回退直连模式：`CURSOR_BRIDGE_SCRIPT=`、`CURSOR_COMMAND=agent`（要求 CLI 本身已登录；原报错 `Cannot run program "agent"` 即因本机 PATH 无此命令且未登录）。
 
 安全边界：执行前要求工作副本干净；不会自动 `git pull`、不会自动提交、不会自动推送。发给 Cursor 的提示词已明确禁止 `git commit / push / pull / fetch` 及任何改写 Git 历史或同步远端的操作，改动只写入本地工作区并保持未提交状态。后端代码本身也不含任何 push/commit/pull/fetch 调用，远端仓库地址仅作配置保存、不参与联网。也就是说：**一键修复只动你本地工作副本的文件，GitHub 上不会有任何变化；验证通过后由你手动 commit 并 push。** 执行结果中的变更文件与提交列表来自 Git 工作区与执行输出，需人工复核后再决定提交或推送。
 
