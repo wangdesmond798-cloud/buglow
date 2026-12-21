@@ -208,3 +208,26 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 ## 六、需求说明书
 
 `docs/禅道缺陷同步与AI修复闭环系统需求说明书.docx`
+
+---
+
+## 七、上传 GitHub
+
+仓库：`https://github.com/wangsmd798-ccloud/buglow.git`（私有），本地已 `git init` 并完成首次提交，远程 `origin` 已关联，主分支 `main`。
+
+**推送命令**（在 `F:/BUGFLOW` 下执行）：
+
+```bash
+cd F:/BUGFLOW
+git push -u origin main
+```
+
+GitHub 现已不允许账号密码推送，需使用 **Personal Access Token（PAT）** 作为密码：
+
+1. GitHub → 头像 → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token，勾选 `repo` 权限，生成后复制。
+2. 推送时用户名填 `wangsmd798-ccloud`，密码粘贴该 token。
+3. 若想免去每次输入，开启 Git Credential Manager 缓存，或用 `git config --global credential.helper manager`。
+
+**已忽略**（见 `.gitignore`）：`target/`、`node_modules/`、`dist/`、`uploads/`（禅道截图，运行时数据）、`db/data/`、`*.log`、`.env.local`、IDE 配置等。
+
+**安全提示**：`BF-RDPM/bf-server/src/main/resources/application.yml` 中数据库密码默认值为本地开发库密码（`${DB_PASSWORD:wyx010811}`）。仓库为私有，若日后转公开或部署到共享环境，请改为空默认值并统一用环境变量 `DB_PASSWORD` 注入；禅道账号密码本就只存环境变量/项目配置（项目配置里密码为 AES-GCM 加密存储）。
