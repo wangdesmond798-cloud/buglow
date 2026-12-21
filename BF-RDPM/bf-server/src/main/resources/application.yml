@@ -28,7 +28,7 @@ zentao:
 # AI 执行器配置：默认关闭，避免误触发代码修改
 ai:
   cursor:
-    enabled: ${CURSOR_ENABLED:false}
+    enabled: ${CURSOR_ENABLED:true}
     command: ${CURSOR_COMMAND:agent}
     timeout-seconds: ${CURSOR_TIMEOUT:600}
 
