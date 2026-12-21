@@ -78,33 +78,46 @@ public class AutoFixService {
         result.setTask(task);
         result.setWorkspace(workspace.toString());
         result.setBranch(task.getWorkBranch());
-        String originalBranch = null;
-        try {
-            originalBranch = git(workspace, "branch", "--show-current");
-        } catch (Exception ignored) {
-            // 读取当前分支失败不影响主流程
-        }
+        String originalBranch = gitQuiet(workspace, "branch", "--show-current");
+        boolean isGitRepo = Boolean.TRUE.equals(gitQuietBool(workspace, "rev-parse", "--is-inside-work-tree"));
+        boolean branchCreated = false;
 
         try {
-            log.info("一键修复开始 bugId={} taskId={} 工作副本={} 基准分支={}", bugId, task.getId(), workspace, baseBranch);
-            String dirty = git(workspace, "status", "--porcelain");
-            if (StringUtils.hasText(dirty)) {
-                throw new BizException(409, "本地工作副本存在未提交改动，请先提交或暂存后再触发自动修复");
+            log.info("一键修复开始 bugId={} taskId={} 工作副本={} 基准分支={} 是否Git仓库={}",
+                    bugId, task.getId(), workspace, baseBranch, isGitRepo);
+            // Git 操作全部为可选增强：仅在本地工作副本确实是 Git 仓库时尝试建隔离分支；
+            // 不是 Git 仓库、无基准分支、有未提交改动或任何 Git 失败，都只记日志、绝不阻断 Cursor 修改本地文件。
+            if (isGitRepo) {
+                try {
+                    String dirty = git(workspace, "status", "--porcelain");
+                    if (StringUtils.hasText(dirty)) {
+                        log.warn("工作副本存在未提交改动，跳过建分支，直接在当前状态修改 bugId={} taskId={}", bugId, task.getId());
+                    } else {
+                        String baseRef = resolveBaseRef(workspace, baseBranch);
+                        git(workspace, "checkout", "-B", task.getWorkBranch(), baseRef);
+                        branchCreated = true;
+                        log.info("已切换工作分支 bugId={} taskId={} 分支={}", bugId, task.getId(), task.getWorkBranch());
+                    }
+                } catch (Exception gitError) {
+                    log.warn("建分支失败，跳过 Git 操作直接修改本地文件 bugId={} taskId={} reason={}",
+                            bugId, task.getId(), gitError.getMessage());
+                }
+            } else {
+                log.info("本地工作副本不是 Git 仓库，跳过所有 Git 操作，直接修改本地文件 bugId={} taskId={}", bugId, task.getId());
             }
-            String baseRef = resolveBaseRef(workspace, baseBranch);
-            git(workspace, "checkout", "-B", task.getWorkBranch(), baseRef);
-            log.info("已切换工作分支 bugId={} taskId={} 分支={}", bugId, task.getId(), task.getWorkBranch());
 
             long started = System.currentTimeMillis();
-            log.info("开始调用 Cursor CLI bugId={} taskId={} 工作副本={}（代码改动在此目录实时发生）", bugId, task.getId(), workspace);
+            log.info("开始调用 Cursor bugId={} taskId={} 工作副本={}（代码改动在此目录实时发生）", bugId, task.getId(), workspace);
             String output = cursorCliExecutor.execute(task, bug);
             long durationMs = System.currentTimeMillis() - started;
             ExecutionReport report = parse(output);
 
+            // 变更文件与提交列表同样为尽力而为：优先用 Cursor 输出，取不到再用 Git，Git 不可用则留空。
             String changedFiles = StringUtils.hasText(report.changedFiles)
-                    ? report.changedFiles : git(workspace, "status", "--porcelain");
+                    ? report.changedFiles : gitQuiet(workspace, "status", "--porcelain");
             String commitList = StringUtils.hasText(report.commitList)
-                    ? report.commitList : git(workspace, "log", "--pretty=format:%H %s", baseRef + ".." + task.getWorkBranch());
+                    ? report.commitList
+                    : (isGitRepo ? gitQuiet(workspace, "log", "--pretty=format:%H %s", baseBranch + ".." + task.getWorkBranch()) : "");
             boolean passed = Boolean.TRUE.equals(report.testPassed);
             String testSummary = StringUtils.hasText(report.testSummary)
                     ? report.testSummary : truncate(output, 2000);
@@ -132,8 +145,8 @@ public class AutoFixService {
         } catch (Exception e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             log.warn("自动修复失败，bugId={}, taskId={}, reason={}", bugId, task.getId(), message);
-            // 失败后若工作区无改动，自动切回进入前的分支，避免停在 fix 分支；有改动则保留供人工处理。
-            if (StringUtils.hasText(originalBranch) && !task.getWorkBranch().equals(originalBranch)) {
+            // 仅当本次确实建了工作分支时，失败后才考虑切回；非 Git 仓库或未建分支则不碰 Git。
+            if (branchCreated && StringUtils.hasText(originalBranch) && !task.getWorkBranch().equals(originalBranch)) {
                 try {
                     String dirty = git(workspace, "status", "--porcelain");
                     if (!StringUtils.hasText(dirty)) {
@@ -177,10 +190,25 @@ public class AutoFixService {
     }
 
     private boolean gitSuccess(Path workspace, String... args) {
+        return Boolean.TRUE.equals(gitQuietBool(workspace, args));
+    }
+
+    /** 尽力执行 Git 命令：失败返回 null，绝不阻断主流程（本地代码修改不依赖 Git）。 */
+    private String gitQuiet(Path workspace, String... args) {
+        try {
+            return git(workspace, args);
+        } catch (Exception e) {
+            log.debug("Git 命令跳过（不影响本地修复）git {} → {}", String.join(" ", args), e.getMessage());
+            return null;
+        }
+    }
+
+    /** 尽力判断 Git 命令是否成功：失败返回 false，绝不抛异常。 */
+    private Boolean gitQuietBool(Path workspace, String... args) {
         try {
             git(workspace, args);
             return true;
-        } catch (BizException e) {
+        } catch (Exception e) {
             return false;
         }
     }
