@@ -116,6 +116,25 @@ public class TaskService {
         return task;
     }
 
+    /** 自动修复链路：把已指派任务直接置为修复中，避免取到全局其他任务 */
+    @Transactional
+    public FixTask markFixing(Long taskId, String executor) {
+        FixTask task = requireTask(taskId);
+        if (!"ASSIGNED".equals(task.getStatus())) {
+            throw new BizException(409, "只有已指派状态的任务可以开始修复");
+        }
+        task.setStatus("FIXING");
+        task.setAssignee(executor);
+        taskMapper.updateById(task);
+        Bug bug = bugMapper.selectById(task.getBugId());
+        if (bug != null) {
+            bug.setFixStatus("FIXING");
+            bugMapper.updateById(bug);
+        }
+        auditService.record(executor, "TASK_CLAIM", "FIX_TASK", taskId, null);
+        return task;
+    }
+
     @Transactional
     public FixResult submitResult(Long taskId, TaskResultRequest req) {
         FixResult existed = resultMapper.selectOne(Wrappers.<FixResult>lambdaQuery()

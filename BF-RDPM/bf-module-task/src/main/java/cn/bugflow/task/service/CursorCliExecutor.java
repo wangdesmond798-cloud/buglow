@@ -32,6 +32,10 @@ public class CursorCliExecutor {
     @Value("${ai.cursor.workspace:}")
     private String workspace;
 
+    public boolean isEnabled() {
+        return enabled;
+    }
+
     public String execute(FixTask task, Bug bug) {
         if (!enabled) {
             return "AI 执行器未启用（CURSOR_ENABLED=false），未执行真实代码修改";

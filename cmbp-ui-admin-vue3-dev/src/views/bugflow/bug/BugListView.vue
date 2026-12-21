@@ -100,6 +100,11 @@
         </el-table-column>
         <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" fixed="right">
           <template #default="{ row }">
+            <el-button
+              link type="warning"
+              :loading="autoFixingId === row.id"
+              @click="autoFix(row as BugItem)"
+            >一键修复</el-button>
             <el-button link type="primary" @click="openCreateTask(row as BugItem)">建任务</el-button>
             <el-button
               v-if="row.fixStatus !== 'FIXED' && row.fixStatus !== 'RESOLVED'"
@@ -160,6 +165,24 @@
         <el-dialog v-model="imagePreview" title="截图预览" width="min(90vw, 1000px)" append-to-body>
           <img v-if="previewUrl" :src="previewUrl" style="width: 100%" />
         </el-dialog>
+        <div class="drawer-actions">
+          <el-button type="primary" :loading="autoFixingId === current.id" @click="autoFix(current)">
+            一键修复当前缺陷
+          </el-button>
+        </div>
+        <el-alert
+          v-if="autoFixResult && current && autoFixResult.task.bugId === current.id"
+          :title="autoFixResult.message"
+          :type="autoFixResult.testPassed ? 'success' : 'warning'"
+          :closable="false"
+          show-icon
+        >
+          <template #default>
+            <div>任务 #{{ autoFixResult.task.id }} · 分支 {{ autoFixResult.branch || autoFixResult.task.workBranch }}</div>
+            <div v-if="autoFixResult.changedFiles">变更文件：{{ autoFixResult.changedFiles }}</div>
+            <div v-if="autoFixResult.result?.errorMessage">原因：{{ autoFixResult.result.errorMessage }}</div>
+          </template>
+        </el-alert>
         <h4>关联修复任务</h4>
         <el-timeline v-if="bugTasks.length">
           <el-timeline-item v-for="t in bugTasks" :key="t.id" :timestamp="t.createdAt || ''" placement="top">
@@ -203,14 +226,14 @@ import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import {
   getBugs, getBugStats, getBugTasks, getModules,
-  createTask, assignTask, ignoreBug, resolveBug as resolveBugApi, runSync
+  createTask, assignTask, autoFixBug, ignoreBug, resolveBug as resolveBugApi, runSync
 } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
 import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import { userState } from '../../../store/user'
-import type { BugItem, BugStats, FixTask, ProjectModule } from '../../../types'
+import type { AutoFixResult, BugItem, BugStats, FixTask, ProjectModule } from '../../../types'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('bugs')
@@ -229,6 +252,8 @@ const imagePreview = ref(false)
 const previewUrl = ref('')
 const current = ref<BugItem | null>(null)
 const bugTasks = ref<FixTask[]>([])
+const autoFixingId = ref<number | null>(null)
+const autoFixResult = ref<AutoFixResult | null>(null)
 
 const statuses = [
   { value: 'PENDING', label: '待处理' },
@@ -414,6 +439,34 @@ async function submitTask() {
   }
 }
 
+function apiError(e: unknown): string {
+  const err = e as { response?: { data?: { message?: string } }; message?: string }
+  return err.response?.data?.message || err.message || '请求失败'
+}
+
+async function autoFix(bug: BugItem) {
+  if (autoFixingId.value !== null) return
+  autoFixingId.value = bug.id
+  try {
+    const res = await autoFixBug(bug.id)
+    autoFixResult.value = res.data
+    if (res.data?.testPassed) {
+      ElMessage.success(`自动修复完成：${res.data.message}`)
+    } else {
+      ElMessage.warning(res.data?.message || '自动修复已执行，需人工复核')
+    }
+    await load()
+    if (detailVisible.value && current.value?.id === bug.id) {
+      const tasksRes = await getBugTasks(bug.id)
+      bugTasks.value = tasksRes.data || []
+    }
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  } finally {
+    autoFixingId.value = null
+  }
+}
+
 async function ignore(bug: BugItem) {
   await ignoreBug(bug.id)
   ElMessage.success('已标记为忽略')
@@ -570,5 +623,6 @@ onMounted(async () => {
 }
 .muted { color: #94a3b8; font-size: 12px; }
 .status-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.drawer-actions { display: flex; gap: 8px; margin: 14px 0; }
 h4 { margin: 18px 0 8px; }
 </style>

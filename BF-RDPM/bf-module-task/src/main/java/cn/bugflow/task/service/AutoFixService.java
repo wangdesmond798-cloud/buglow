@@ -1,0 +1,308 @@
+package cn.bugflow.task.service;
+
+import cn.bugflow.bug.entity.Bug;
+import cn.bugflow.bug.entity.ProjectModule;
+import cn.bugflow.bug.mapper.BugMapper;
+import cn.bugflow.bug.mapper.ProjectModuleMapper;
+import cn.bugflow.framework.common.BizException;
+import cn.bugflow.task.dto.AutoFixResult;
+import cn.bugflow.task.dto.TaskCreateRequest;
+import cn.bugflow.task.dto.TaskResultRequest;
+import cn.bugflow.task.entity.FixResult;
+import cn.bugflow.task.entity.FixTask;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/** 缺陷一键自动修复：建任务、建分支、执行 AI、回传结果 */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AutoFixService {
+
+    private final TaskService taskService;
+    private final CursorCliExecutor cursorCliExecutor;
+    private final BugMapper bugMapper;
+    private final ProjectModuleMapper moduleMapper;
+    private final ObjectMapper objectMapper;
+
+    public AutoFixResult autoFix(Long bugId, List<String> acceptance) {
+        Bug bug = bugMapper.selectById(bugId);
+        if (bug == null) {
+            throw new BizException(404, "缺陷不存在");
+        }
+        ProjectModule module = moduleMapper.selectById(bug.getModuleId());
+        if (module == null) {
+            throw new BizException(400, "缺陷未关联项目，请先维护项目配置");
+        }
+        if (!StringUtils.hasText(module.getLocalPath())) {
+            throw new BizException(400, "项目未配置本地工作副本路径，请先在项目配置中维护");
+        }
+        if (!cursorCliExecutor.isEnabled()) {
+            throw new BizException(400, "AI 执行器未启用，请设置环境变量 CURSOR_ENABLED=true 并重启后端");
+        }
+        Path workspace = Path.of(module.getLocalPath()).toAbsolutePath().normalize();
+        if (!Files.isDirectory(workspace)) {
+            throw new BizException(400, "本地工作副本目录不存在：" + workspace);
+        }
+        String baseBranch = StringUtils.hasText(module.getDefaultBranch())
+                ? module.getDefaultBranch().trim() : "main";
+
+        FixTask task = taskService.create(new TaskCreateRequest() {{
+            setBugId(bugId);
+            setIdempotencyKey("autofix-" + bugId + "-" + System.currentTimeMillis());
+            setAcceptance(acceptance);
+        }});
+        taskService.assign(task.getId(), "cursor-executor");
+        task = taskService.markFixing(task.getId(), "cursor-executor");
+
+        AutoFixResult result = new AutoFixResult();
+        result.setTask(task);
+        result.setWorkspace(workspace.toString());
+        result.setBranch(task.getWorkBranch());
+
+        try {
+            String dirty = git(workspace, "status", "--porcelain");
+            if (StringUtils.hasText(dirty)) {
+                throw new BizException(409, "本地工作副本存在未提交改动，请先提交或暂存后再触发自动修复");
+            }
+            String baseRef = resolveBaseRef(workspace, baseBranch);
+            git(workspace, "checkout", "-B", task.getWorkBranch(), baseRef);
+
+            long started = System.currentTimeMillis();
+            String output = cursorCliExecutor.execute(task, bug);
+            long durationMs = System.currentTimeMillis() - started;
+            ExecutionReport report = parse(output);
+
+            String changedFiles = StringUtils.hasText(report.changedFiles)
+                    ? report.changedFiles : git(workspace, "status", "--porcelain");
+            String commitList = StringUtils.hasText(report.commitList)
+                    ? report.commitList : git(workspace, "log", "--pretty=format:%H %s", baseRef + ".." + task.getWorkBranch());
+            boolean passed = Boolean.TRUE.equals(report.testPassed);
+            String testSummary = StringUtils.hasText(report.testSummary)
+                    ? report.testSummary : truncate(output, 2000);
+            String errorMessage = StringUtils.hasText(report.errorMessage)
+                    ? report.errorMessage
+                    : (passed ? null : "未从执行输出中解析到测试通过标记，请人工复核");
+
+            TaskResultRequest req = new TaskResultRequest();
+            req.setIdempotencyKey("autofix-result-" + task.getId() + "-" + System.currentTimeMillis());
+            req.setCommitList(commitList);
+            req.setChangedFiles(changedFiles);
+            req.setTestSummary(testSummary);
+            req.setTestPassed(passed);
+            req.setDurationMs(durationMs);
+            req.setErrorMessage(errorMessage);
+            FixResult fixResult = taskService.submitResult(task.getId(), req);
+
+            result.setResult(fixResult);
+            result.setChangedFiles(changedFiles);
+            result.setCommitList(commitList);
+            result.setTestPassed(passed);
+            result.setMessage(passed ? "自动修复执行完成，测试通过" : "自动修复已执行，测试未通过或需人工复核");
+        } catch (Exception e) {
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            log.warn("自动修复失败，bugId={}, taskId={}, reason={}", bugId, task.getId(), message);
+            try {
+                TaskResultRequest failed = new TaskResultRequest();
+                failed.setIdempotencyKey("autofix-result-failed-" + task.getId() + "-" + System.currentTimeMillis());
+                failed.setErrorMessage(message);
+                failed.setTestPassed(false);
+                failed.setTestSummary("自动修复链路失败，未产生有效测试结果");
+                FixResult fixResult = taskService.submitResult(task.getId(), failed);
+                result.setResult(fixResult);
+            } catch (Exception submitError) {
+                log.error("自动修复失败结果回写失败，taskId={}", task.getId(), submitError);
+            }
+            result.setTestPassed(false);
+            result.setMessage("自动修复失败：" + message);
+        }
+        return result;
+    }
+
+    private String resolveBaseRef(Path workspace, String baseBranch) {
+        if (gitSuccess(workspace, "rev-parse", "--verify", "--quiet", baseBranch)) {
+            return baseBranch;
+        }
+        String remoteRef = "refs/remotes/origin/" + baseBranch;
+        if (gitSuccess(workspace, "rev-parse", "--verify", "--quiet", remoteRef)) {
+            return remoteRef;
+        }
+        throw new BizException(400, "基准分支不存在：" + baseBranch);
+    }
+
+    private boolean gitSuccess(Path workspace, String... args) {
+        try {
+            git(workspace, args);
+            return true;
+        } catch (BizException e) {
+            return false;
+        }
+    }
+
+    private String git(Path workspace, String... args) {
+        List<String> command = new ArrayList<>();
+        command.add("git");
+        command.addAll(Arrays.asList(args));
+        try {
+            Process process = new ProcessBuilder(command)
+                    .directory(workspace.toFile())
+                    .redirectErrorStream(true)
+                    .start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (!process.waitFor(60, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new BizException("Git 命令超时：git " + String.join(" ", args));
+            }
+            if (process.exitValue() != 0) {
+                throw new BizException("Git 命令失败：git " + String.join(" ", args) + " → " + output);
+            }
+            return output;
+        } catch (IOException e) {
+            throw new BizException("无法执行 Git，请确认本机已安装 Git 并加入 PATH");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException("Git 执行被中断");
+        }
+    }
+
+    private ExecutionReport parse(String output) {
+        ExecutionReport report = new ExecutionReport();
+        if (!StringUtils.hasText(output)) {
+            return report;
+        }
+        report.testSummary = truncate(output, 2000);
+        JsonNode root = null;
+        try {
+            root = objectMapper.readTree(output);
+        } catch (Exception ignored) {
+            for (String line : output.split("\\R")) {
+                String trimmed = line.trim();
+                if (!trimmed.startsWith("{")) {
+                    continue;
+                }
+                try {
+                    JsonNode node = objectMapper.readTree(trimmed);
+                    if (node != null) {
+                        root = node;
+                        break;
+                    }
+                } catch (Exception ignoredLine) {
+                    // 继续找下一行 JSON
+                }
+            }
+        }
+        if (root != null) {
+            report.changedFiles = findText(root, "changedFiles", "changed_files");
+            report.commitList = findText(root, "commitList", "commit_list", "commits");
+            String summary = findText(root, "testSummary", "test_summary");
+            if (StringUtils.hasText(summary)) {
+                report.testSummary = summary;
+            }
+            report.testPassed = findBool(root, "testPassed", "test_passed", "testsPassed");
+            report.errorMessage = findText(root, "errorMessage", "error");
+        }
+        return report;
+    }
+
+    private String findText(JsonNode node, String... names) {
+        if (node == null) {
+            return null;
+        }
+        if (node.isObject()) {
+            for (String name : names) {
+                JsonNode value = node.get(name);
+                if (value != null) {
+                    if (value.isTextual()) {
+                        return value.asText();
+                    }
+                    if (value.isArray()) {
+                        List<String> values = new ArrayList<>();
+                        for (JsonNode item : value) {
+                            values.add(item.isTextual() ? item.asText() : item.toString());
+                        }
+                        return String.join("\n", values);
+                    }
+                }
+            }
+            for (JsonNode child : node) {
+                String found = findText(child, names);
+                if (found != null) {
+                    return found;
+                }
+            }
+        } else if (node.isArray()) {
+            for (JsonNode child : node) {
+                String found = findText(child, names);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private Boolean findBool(JsonNode node, String... names) {
+        if (node == null) {
+            return null;
+        }
+        if (node.isObject()) {
+            for (String name : names) {
+                JsonNode value = node.get(name);
+                if (value != null && value.isBoolean()) {
+                    return value.asBoolean();
+                }
+                if (value != null && value.isTextual()) {
+                    String text = value.asText().trim();
+                    if ("true".equalsIgnoreCase(text) || "pass".equalsIgnoreCase(text)) {
+                        return true;
+                    }
+                    if ("false".equalsIgnoreCase(text) || "fail".equalsIgnoreCase(text)) {
+                        return false;
+                    }
+                }
+            }
+            for (JsonNode child : node) {
+                Boolean found = findBool(child, names);
+                if (found != null) {
+                    return found;
+                }
+            }
+        } else if (node.isArray()) {
+            for (JsonNode child : node) {
+                Boolean found = findBool(child, names);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private String truncate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= max ? text : text.substring(0, max) + "\n...（已截断）";
+    }
+
+    private static class ExecutionReport {
+        private String changedFiles;
+        private String commitList;
+        private String testSummary;
+        private String errorMessage;
+        private Boolean testPassed;
+    }
+}

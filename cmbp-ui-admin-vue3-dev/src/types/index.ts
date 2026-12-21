@@ -148,6 +148,18 @@ export interface FixResult {
   createdAt?: string
 }
 
+/** 缺陷一键自动修复执行结果 */
+export interface AutoFixResult {
+  task: FixTask
+  result?: FixResult
+  message: string
+  workspace?: string
+  branch?: string
+  changedFiles?: string
+  commitList?: string
+  testPassed?: boolean
+}
+
 export interface SyncLog {
   id: number
   startedAt?: string

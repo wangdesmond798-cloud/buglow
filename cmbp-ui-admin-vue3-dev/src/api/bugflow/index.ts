@@ -1,4 +1,4 @@
-import type { BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, SyncLog, SysUser } from '../../types'
+import type { AutoFixResult, BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, SyncLog, SysUser } from '../../types'
 import http from '../http'
 import { pageUsers } from '../system'
 import * as mock from './mock'
@@ -51,6 +51,36 @@ export function createTask(req: {
 
 export function assignTask(id: number, actor = 'system'): Promise<R<FixTask>> {
   return (USE_MOCK ? mock.assignTask(id) : http.post(`/tasks/${id}/assign`, null, { params: { actor } })) as Promise<R<FixTask>>
+}
+
+/** 缺陷一键自动修复：建任务、建分支、执行修改、回传结果 */
+export function autoFixBug(bugId: number, acceptance: string[] = []): Promise<R<AutoFixResult>> {
+  if (USE_MOCK) {
+    return Promise.resolve({
+      code: 0,
+      message: 'ok',
+      data: {
+        task: {
+          id: 901,
+          bugId,
+          status: 'REVIEWING',
+          assignee: 'cursor-executor',
+          repo: 'team/order-service',
+          workspace: 'F:\\BUGFLOW',
+          baseBranch: 'main',
+          workBranch: `fix/bug-${bugId}-mock`,
+          createdAt: new Date().toISOString()
+        },
+        message: 'Mock 模式：自动修复执行完成',
+        workspace: 'F:\\BUGFLOW',
+        branch: `fix/bug-${bugId}-mock`,
+        changedFiles: 'src/main/java/Demo.java',
+        commitList: '',
+        testPassed: true
+      }
+    })
+  }
+  return http.post('/tasks/auto-fix', { bugId, acceptance }, { timeout: 600000 })
 }
 
 export function claimNext(executor = 'cursor-executor'): Promise<R<FixTask | null>> {

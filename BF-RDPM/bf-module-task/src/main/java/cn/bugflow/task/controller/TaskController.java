@@ -1,18 +1,22 @@
 package cn.bugflow.task.controller;
 
 import cn.bugflow.framework.common.R;
+import cn.bugflow.task.dto.AutoFixResult;
 import cn.bugflow.task.dto.ReviewRequest;
 import cn.bugflow.task.dto.TaskQuery;
 import cn.bugflow.task.dto.TaskCreateRequest;
 import cn.bugflow.task.dto.TaskResultRequest;
 import cn.bugflow.task.entity.FixResult;
 import cn.bugflow.task.entity.FixTask;
+import cn.bugflow.task.service.AutoFixService;
 import cn.bugflow.task.service.TaskService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -21,6 +25,27 @@ import java.util.Map;
 public class TaskController {
 
     private final TaskService taskService;
+    private final AutoFixService autoFixService;
+
+    /** 缺陷一键自动修复：建任务、建分支、执行修改、回传结果 */
+    @PostMapping("/auto-fix")
+    public R<AutoFixResult> autoFix(@RequestBody Map<String, Object> req) {
+        Object bugIdValue = req == null ? null : req.get("bugId");
+        if (bugIdValue == null) {
+            return R.fail(400, "bugId 不能为空");
+        }
+        Long bugId = Long.valueOf(String.valueOf(bugIdValue));
+        List<String> acceptance = new ArrayList<>();
+        Object acceptanceValue = req.get("acceptance");
+        if (acceptanceValue instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null && !String.valueOf(item).isBlank()) {
+                    acceptance.add(String.valueOf(item).trim());
+                }
+            }
+        }
+        return R.ok(autoFixService.autoFix(bugId, acceptance));
+    }
 
     @PostMapping
     public R<FixTask> create(@Valid @RequestBody TaskCreateRequest request) {
