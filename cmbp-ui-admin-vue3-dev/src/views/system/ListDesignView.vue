@@ -1,7 +1,7 @@
 <template>
-  <div class="list-design-page">
+  <div class="list-design-page" :class="{ embedded }">
     <el-card shadow="never" class="design-card">
-      <template #header>
+      <template v-if="!embedded" #header>
         <div class="card-header">
           <div>
             <h2>列表设计</h2>
@@ -158,7 +158,6 @@
           <h3>实时预览</h3>
           <div v-for="key in previewLists" :key="key" class="preview-block">
             <h4>{{ LIST_LABELS[key] }}</h4>
-            <FuzzySearch v-model="previewKeyword" :settings="fuzzySettings" @search="() => {}" />
             <AdvancedFilter
               v-model="previewFilterValues"
               :filters="filtersFor(key)"
@@ -166,7 +165,16 @@
               :modules="previewModules"
               @search="() => {}"
               @reset="() => {}"
-            />
+            >
+              <template #leading>
+                <FuzzySearch
+                  v-model="previewKeyword"
+                  :settings="fuzzySettings"
+                  embedded
+                  @search="() => {}"
+                />
+              </template>
+            </AdvancedFilter>
             <el-table
               :data="previewRows"
               :stripe="settings.striped"
@@ -238,6 +246,8 @@ import {
   updateListSettings,
   type TableSize
 } from '../../store/theme'
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
 const pageSizeOptions = [10, 20, 50, 100]
 const previewLists: ListKey[] = ['bugs', 'requirements', 'tasks']
@@ -423,8 +433,23 @@ async function handleReset() {
 </script>
 
 <style scoped>
+.list-design-page.embedded .design-card {
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+.list-design-page.embedded .design-card :deep(.el-card__body) {
+  padding: 0;
+}
+.design-card {
+  border: 1px solid var(--bf-border);
+  border-radius: calc(var(--bf-radius) + 4px);
+  box-shadow: var(--bf-shadow, 0 8px 24px rgba(15, 23, 42, 0.04));
+  background: var(--bf-card-bg);
+}
 .design-card :deep(.el-card__header) {
   padding: 18px 20px;
+  border-bottom: 1px solid var(--bf-border);
 }
 .card-header {
   display: flex;
@@ -434,13 +459,14 @@ async function handleReset() {
 }
 .card-header h2 {
   margin: 0 0 4px;
-  font-size: 18px;
+  font-size: 20px;
+  font-weight: 700;
   color: var(--bf-text);
 }
 .card-header p {
   margin: 0;
-  font-size: 12px;
-  color: #94a3b8;
+  font-size: 13px;
+  color: var(--bf-muted, #94a3b8);
 }
 .global-tip {
   margin-bottom: 18px;

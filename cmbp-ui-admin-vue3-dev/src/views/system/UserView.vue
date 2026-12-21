@@ -28,11 +28,13 @@
         </template>
       </el-table-column>
       <el-table-column prop="lastLoginAt" label="最近登录" width="170" />
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" width="220" min-width="220" fixed="right" class-name="col-actions">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row as SysUser)">编辑</el-button>
-          <el-button link type="warning" @click="resetPwd(row as SysUser)">重置密码</el-button>
-          <el-button link type="danger" @click="remove(row as SysUser)">删除</el-button>
+          <div class="table-actions">
+            <el-button link type="primary" @click="openEdit(row as SysUser)">编辑</el-button>
+            <el-button link type="warning" @click="resetPwd(row as SysUser)">重置密码</el-button>
+            <el-button link type="danger" @click="remove(row as SysUser)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>

@@ -1,25 +1,26 @@
 <template>
   <div class="page-card">
-    <FuzzySearch
-      v-model="fuzzyKeyword"
-      :settings="fuzzySettings"
-      :loading="loading"
-      @search="onFuzzySearch"
-    />
-
     <AdvancedFilter
       v-model="filterValues"
       :filters="filters"
       :settings="filterSettings"
       @search="load"
       @reset="load"
-    />
-
-    <div class="toolbar">
-      <el-button type="primary" :loading="claiming" @click="claim">领取下一个任务</el-button>
-      <el-button @click="load">刷新列表</el-button>
-      <el-tag type="info" effect="plain">执行器默认关闭，提交结果用于模拟 Cursor 回传</el-tag>
-    </div>
+    >
+      <template #leading>
+        <FuzzySearch
+          v-model="fuzzyKeyword"
+          :settings="fuzzySettings"
+          :loading="loading"
+          embedded
+          @search="onFuzzySearch"
+        />
+      </template>
+      <template #actions>
+        <el-button type="primary" :loading="claiming" @click="claim">领取下一个任务</el-button>
+        <el-button @click="load">刷新</el-button>
+      </template>
+    </AdvancedFilter>
 
     <el-table
       :data="tasks"
@@ -36,11 +37,31 @@
             <el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" fixed="right">
+        <el-table-column
+          v-else-if="column.key === 'createdAt'"
+          prop="createdAt"
+          :label="column.label"
+          :width="column.width || 160"
+          class-name="col-time"
+        >
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row as FixTask)">详情</el-button>
-            <el-button link type="warning" :disabled="row.status !== 'FIXING'" @click="openResult(row as FixTask)">提交结果</el-button>
-            <el-button link type="success" :disabled="row.status !== 'REVIEWING'" @click="openReview(row as FixTask)">复核</el-button>
+            <span class="cell-time">{{ formatDateTime((row as FixTask).createdAt) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="column.key === 'actions'"
+          :label="column.label"
+          :width="Math.max(column.width || 0, 240)"
+          :min-width="240"
+          fixed="right"
+          class-name="col-actions"
+        >
+          <template #default="{ row }">
+            <div class="table-actions">
+              <el-button link type="primary" @click="openDetail(row as FixTask)">详情</el-button>
+              <el-button link type="warning" :disabled="row.status !== 'FIXING'" @click="openResult(row as FixTask)">提交结果</el-button>
+              <el-button link type="success" :disabled="row.status !== 'REVIEWING'" @click="openReview(row as FixTask)">复核</el-button>
+            </div>
           </template>
         </el-table-column>
         <el-table-column
@@ -126,6 +147,7 @@ import FuzzySearch from '../../../components/FuzzySearch.vue'
 import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import type { FixResult, FixTask } from '../../../types'
+import { formatDateTime } from '../../../utils'
 
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('tasks')
 

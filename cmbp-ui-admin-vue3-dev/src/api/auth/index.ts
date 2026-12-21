@@ -25,3 +25,13 @@ export function getTheme(): Promise<R<string | null>> {
 export function saveTheme(settings: string): Promise<R<void>> {
   return USE_MOCK ? mock.saveTheme(settings) : http.put('/auth/theme', { settings })
 }
+
+/** 读取组织默认主题（可匿名） */
+export function getOrgDefaultTheme(): Promise<R<string | null>> {
+  return USE_MOCK ? mock.getOrgDefaultTheme() : http.get('/auth/theme/default')
+}
+
+/** 管理员保存组织默认主题 */
+export function saveOrgDefaultTheme(settings: string): Promise<R<void>> {
+  return USE_MOCK ? mock.saveOrgDefaultTheme(settings) : http.put('/auth/theme/default', { settings })
+}

@@ -12,13 +12,6 @@
       </span>
     </div>
 
-    <FuzzySearch
-      v-model="fuzzyKeyword"
-      :settings="fuzzySettings"
-      :loading="loading"
-      @search="onFuzzySearch"
-    />
-
     <AdvancedFilter
       v-model="filterValues"
       :filters="filters"
@@ -26,12 +19,21 @@
       :modules="modules"
       @search="reload"
       @reset="reload"
-    />
-
-    <div class="toolbar">
-      <el-button type="primary" @click="openCreate">新建需求</el-button>
-      <el-button :loading="syncing" @click="sync">同步禅道需求</el-button>
-    </div>
+    >
+      <template #leading>
+        <FuzzySearch
+          v-model="fuzzyKeyword"
+          :settings="fuzzySettings"
+          :loading="loading"
+          embedded
+          @search="onFuzzySearch"
+        />
+      </template>
+      <template #actions>
+        <el-button type="primary" @click="openCreate">新建需求</el-button>
+        <el-button :loading="syncing" @click="sync">同步禅道</el-button>
+      </template>
+    </AdvancedFilter>
 
     <el-table
       :data="requirements"
@@ -58,10 +60,30 @@
             <el-tag :type="priorityType(row.priority)" size="small" effect="plain">{{ row.priority || '-' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" fixed="right">
+        <el-table-column
+          v-else-if="column.key === 'changedDate'"
+          prop="changedDate"
+          :label="column.label"
+          :width="column.width || 160"
+          class-name="col-time"
+        >
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row as RequirementItem)">编辑</el-button>
-            <el-button link type="danger" @click="remove(row as RequirementItem)">删除</el-button>
+            <span class="cell-time">{{ formatDateTime((row as RequirementItem).changedDate) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="column.key === 'actions'"
+          :label="column.label"
+          :width="column.width || 140"
+          :min-width="140"
+          fixed="right"
+          class-name="col-actions"
+        >
+          <template #default="{ row }">
+            <div class="table-actions">
+              <el-button link type="primary" @click="openEdit(row as RequirementItem)">编辑</el-button>
+              <el-button link type="danger" @click="remove(row as RequirementItem)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
         <el-table-column
@@ -98,7 +120,7 @@
           <el-descriptions-item label="禅道状态">{{ current.sourceStatus || '-' }}</el-descriptions-item>
           <el-descriptions-item label="优先级">{{ current.priority || '-' }}</el-descriptions-item>
           <el-descriptions-item label="负责人">{{ current.assignee || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="更新时间">{{ current.changedDate || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="更新时间">{{ formatDateTime(current.changedDate) }}</el-descriptions-item>
         </el-descriptions>
         <h4>需求描述</h4>
         <pre class="description">{{ current.description || '暂无描述' }}</pre>
@@ -154,6 +176,7 @@ import FuzzySearch from '../../../components/FuzzySearch.vue'
 import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import type { ProjectModule, RequirementItem } from '../../../types'
+import { formatDateTime } from '../../../utils'
 
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('requirements')
 const fuzzyKeyword = ref('')
@@ -354,44 +377,13 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.project-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  margin-bottom: 14px;
-  background: var(--bf-primary-soft, rgba(11, 114, 133, 0.06));
-  border: 1px solid var(--bf-border);
-  border-radius: var(--bf-radius);
-}
-.project-bar-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--bf-text);
-  white-space: nowrap;
-}
-.project-bar-name {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--el-color-primary);
-}
-.project-bar-tip {
-  font-size: 12px;
-  color: #94a3b8;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .description {
   white-space: pre-wrap;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: color-mix(in srgb, var(--bf-page-bg) 80%, var(--bf-card-bg));
+  border: 1px solid var(--bf-border);
   border-radius: var(--bf-radius);
   padding: 12px;
   line-height: 1.7;
 }
-h4 { margin: 18px 0 8px; }
-@media (max-width: 900px) {
-  .project-bar-tip { display: none; }
-}
+h4 { margin: 18px 0 8px; color: var(--bf-text); }
 </style>

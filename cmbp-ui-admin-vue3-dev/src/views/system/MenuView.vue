@@ -31,11 +31,13 @@
           <el-tag :type="row.enabled === 1 ? 'success' : 'danger'" size="small">{{ row.enabled === 1 ? '启用' : '停用' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="220" min-width="220" fixed="right" class-name="col-actions">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openCreate(row as SysMenu)">新增子项</el-button>
-          <el-button link type="primary" @click="openEdit(row as SysMenu)">编辑</el-button>
-          <el-button link type="danger" @click="remove(row as SysMenu)">删除</el-button>
+          <div class="table-actions">
+            <el-button link type="primary" @click="openCreate(row as SysMenu)">新增子项</el-button>
+            <el-button link type="primary" @click="openEdit(row as SysMenu)">编辑</el-button>
+            <el-button link type="danger" @click="remove(row as SysMenu)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>

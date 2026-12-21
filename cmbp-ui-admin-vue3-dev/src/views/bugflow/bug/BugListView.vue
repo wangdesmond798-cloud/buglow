@@ -12,39 +12,30 @@
       </span>
     </div>
 
-    <div class="stats-grid" v-loading="loading">
-      <button type="button" class="stat-card" :class="{ active: filterValues.resolveStatus === 'SOLVED' }" @click="filterByStatus('resolveStatus', 'SOLVED')">
+    <div class="stats-row" v-loading="loading">
+      <button type="button" class="stat-chip" :class="{ active: filterValues.resolveStatus === 'SOLVED' }" @click="filterByStatus('resolveStatus', 'SOLVED')">
         <span class="stat-dot resolved"></span>
-        <span class="stat-value">{{ stats.resolved }}</span>
         <span class="stat-name">已解决</span>
+        <span class="stat-value">{{ stats.resolved }}</span>
       </button>
-      <button type="button" class="stat-card" :class="{ active: filterValues.resolveStatus === 'UNSOLVED' }" @click="filterByStatus('resolveStatus', 'UNSOLVED')">
+      <button type="button" class="stat-chip" :class="{ active: filterValues.resolveStatus === 'UNSOLVED' }" @click="filterByStatus('resolveStatus', 'UNSOLVED')">
         <span class="stat-dot open"></span>
-        <span class="stat-value">{{ stats.unresolved }}</span>
         <span class="stat-name">未解决</span>
+        <span class="stat-value">{{ stats.unresolved }}</span>
       </button>
-      <button type="button" class="stat-card" :class="{ active: filterValues.confirmStatus === 'CONFIRMED' }" @click="filterByStatus('confirmStatus', 'CONFIRMED')">
+      <button type="button" class="stat-chip" :class="{ active: filterValues.confirmStatus === 'CONFIRMED' }" @click="filterByStatus('confirmStatus', 'CONFIRMED')">
         <span class="stat-dot confirm"></span>
-        <span class="stat-value">{{ stats.confirmed }}</span>
         <span class="stat-name">已确认</span>
+        <span class="stat-value">{{ stats.confirmed }}</span>
       </button>
-      <button type="button" class="stat-card" :class="{ active: filterValues.confirmStatus === 'UNCONFIRMED' }" @click="filterByStatus('confirmStatus', 'UNCONFIRMED')">
+      <button type="button" class="stat-chip" :class="{ active: filterValues.confirmStatus === 'UNCONFIRMED' }" @click="filterByStatus('confirmStatus', 'UNCONFIRMED')">
         <span class="stat-dot done"></span>
-        <span class="stat-value">{{ stats.unconfirmed }}</span>
         <span class="stat-name">未确认</span>
+        <span class="stat-value">{{ stats.unconfirmed }}</span>
       </button>
-      <div class="stat-total">
-        <span class="stat-total-label">当前筛选合计</span>
-        <span class="stat-total-value">{{ stats.total }}</span>
-      </div>
+      <span class="stat-total">合计 <strong>{{ stats.total }}</strong></span>
+      <el-button class="stat-sync" :loading="syncing" @click="sync">同步禅道</el-button>
     </div>
-
-    <FuzzySearch
-      v-model="fuzzyKeyword"
-      :settings="fuzzySettings"
-      :loading="loading"
-      @search="onFuzzySearch"
-    />
 
     <AdvancedFilter
       v-model="filterValues"
@@ -53,11 +44,17 @@
       :modules="modules"
       @search="reload"
       @reset="reload"
-    />
-
-    <div class="toolbar">
-      <el-button :loading="syncing" @click="sync">手动同步禅道</el-button>
-    </div>
+    >
+      <template #leading>
+        <FuzzySearch
+          v-model="fuzzyKeyword"
+          :settings="fuzzySettings"
+          :loading="loading"
+          embedded
+          @search="onFuzzySearch"
+        />
+      </template>
+    </AdvancedFilter>
 
     <el-table
       :data="bugs"
@@ -98,15 +95,36 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" fixed="right">
+        <el-table-column
+          v-else-if="column.key === 'changedDate'"
+          prop="changedDate"
+          :label="column.label"
+          :width="column.width || 160"
+          class-name="col-time"
+        >
           <template #default="{ row }">
-            <el-button link type="primary" @click="openCreateTask(row as BugItem)">建任务</el-button>
-            <el-button
-              v-if="row.fixStatus !== 'FIXED' && row.fixStatus !== 'RESOLVED'"
-              link type="success"
-              @click="resolveBug(row as BugItem)"
-            >标记已解决</el-button>
-            <el-button link type="danger" @click="ignore(row as BugItem)">忽略</el-button>
+            <span class="cell-time">{{ formatDateTime((row as BugItem).changedDate) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="column.key === 'actions'"
+          :label="column.label"
+          :width="Math.max(column.width || 0, 280)"
+          :min-width="280"
+          fixed="right"
+          class-name="col-actions"
+        >
+          <template #default="{ row }">
+            <div class="table-actions">
+              <el-button link type="primary" @click="openCreateTask(row as BugItem)">建任务</el-button>
+              <el-button
+                v-if="row.fixStatus !== 'FIXED' && row.fixStatus !== 'RESOLVED'"
+                link
+                type="success"
+                @click="resolveBug(row as BugItem)"
+              >标记已解决</el-button>
+              <el-button link type="danger" @click="ignore(row as BugItem)">忽略</el-button>
+            </div>
           </template>
         </el-table-column>
         <el-table-column
@@ -116,6 +134,7 @@
           :width="column.width"
           :min-width="column.minWidth"
           :fixed="column.fixed"
+          :show-overflow-tooltip="true"
         />
       </template>
     </el-table>
@@ -211,6 +230,7 @@ import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import { userState } from '../../../store/user'
 import type { BugItem, BugStats, FixTask, ProjectModule } from '../../../types'
+import { formatDateTime } from '../../../utils'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('bugs')
@@ -443,120 +463,72 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(120px, 1fr)) auto;
-  gap: 12px;
-  align-items: stretch;
-  margin-bottom: 14px;
-}
-.stat-card {
-  position: relative;
+.stats-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 12px 16px 12px 28px;
-  text-align: left;
-  cursor: pointer;
-  background: var(--bf-card, #fff);
-  border: 1px solid var(--bf-border, #e2e8f0);
-  border-radius: var(--bf-radius, 8px);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
 }
-.stat-card:hover,
-.stat-card.active {
+.stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--bf-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bf-card-bg) 90%, var(--bf-page-bg));
+  color: var(--bf-text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.stat-chip:hover,
+.stat-chip.active {
   border-color: var(--el-color-primary);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  background: var(--bf-primary-soft, rgba(11, 114, 133, 0.08));
 }
 .stat-dot {
-  position: absolute;
-  left: 12px;
-  top: 16px;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
+  flex: none;
 }
 .stat-dot.done { background: #18a058; }
 .stat-dot.confirm { background: #e6a23c; }
 .stat-dot.resolved { background: var(--el-color-primary); }
 .stat-dot.open { background: #dc2626; }
-.stat-value {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--bf-text, #0f172a);
-}
 .stat-name {
   font-size: 12px;
   color: var(--bf-muted, #64748b);
 }
-.stat-total {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: flex-end;
-  padding: 0 16px;
-  min-width: 110px;
+.stat-value {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
-.stat-total-label {
-  font-size: 12px;
+.stat-total {
+  margin-left: 4px;
+  font-size: 13px;
   color: var(--bf-muted, #64748b);
 }
-.stat-total-value {
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--bf-text, #0f172a);
+.stat-total strong {
+  color: var(--bf-text);
+  font-variant-numeric: tabular-nums;
 }
-@media (max-width: 1100px) {
-  .stats-grid { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
-  .stat-total { align-items: flex-start; padding: 8px 0; }
+.stat-sync {
+  margin-left: auto;
 }
-.project-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  margin-bottom: 14px;
-  background: var(--bf-primary-soft, rgba(11, 114, 133, 0.06));
+.steps,
+.steps-html {
+  white-space: pre-wrap;
+  background: color-mix(in srgb, var(--bf-page-bg) 80%, var(--bf-card-bg));
   border: 1px solid var(--bf-border);
   border-radius: var(--bf-radius);
-}
-.project-bar-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--bf-text);
-  white-space: nowrap;
-}
-.project-bar-name {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--el-color-primary);
-}
-.project-bar-tip {
-  font-size: 12px;
-  color: #94a3b8;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@media (max-width: 900px) {
-  .project-bar-tip { display: none; }
-}
-.steps {
-  white-space: pre-wrap;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
   padding: 12px;
   line-height: 1.7;
 }
 .steps-html {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 12px;
-  line-height: 1.7;
+  white-space: normal;
   font-size: 13px;
   word-break: break-word;
 }
@@ -566,9 +538,9 @@ onMounted(async () => {
   border-radius: 4px;
   margin: 8px 0;
   cursor: zoom-in;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--bf-border);
 }
-.muted { color: #94a3b8; font-size: 12px; }
+.muted { color: var(--bf-muted, #94a3b8); font-size: 12px; }
 .status-tags { display: flex; gap: 4px; flex-wrap: wrap; }
-h4 { margin: 18px 0 8px; }
+h4 { margin: 18px 0 8px; color: var(--bf-text); }
 </style>

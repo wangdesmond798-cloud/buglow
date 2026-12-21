@@ -25,6 +25,7 @@ export function logout(): Promise<R<void>> {
 }
 
 const THEME_KEY = 'bugflow_theme_mock'
+const ORG_THEME_KEY = 'bugflow_theme_org_default'
 
 export function getTheme(): Promise<R<string | null>> {
   return Promise.resolve(ok(localStorage.getItem(THEME_KEY)))
@@ -32,5 +33,14 @@ export function getTheme(): Promise<R<string | null>> {
 
 export function saveTheme(settings: string): Promise<R<void>> {
   localStorage.setItem(THEME_KEY, settings)
+  return Promise.resolve(ok(undefined))
+}
+
+export function getOrgDefaultTheme(): Promise<R<string | null>> {
+  return Promise.resolve(ok(localStorage.getItem(ORG_THEME_KEY)))
+}
+
+export function saveOrgDefaultTheme(settings: string): Promise<R<void>> {
+  localStorage.setItem(ORG_THEME_KEY, settings)
   return Promise.resolve(ok(undefined))
 }

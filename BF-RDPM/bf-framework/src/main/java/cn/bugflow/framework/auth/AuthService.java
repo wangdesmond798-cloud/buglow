@@ -18,8 +18,11 @@ import java.time.LocalDateTime;
 public class AuthService {
     public static final String DEFAULT_USERNAME = "admin";
     public static final String DEFAULT_PASSWORD = "admin123";
+    public static final String ORG_DEFAULT_THEME_KEY = "org_default_theme";
+    private static final int THEME_MAX_LENGTH = 20000;
 
     private final SysUserMapper userMapper;
+    private final SysConfigMapper configMapper;
     private final TokenStore tokenStore;
     private final AuditService auditService;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
@@ -85,9 +88,7 @@ public class AuthService {
     @Transactional(rollbackFor = Exception.class)
     public void saveTheme(String settings) {
         LoginUser me = current();
-        if (settings != null && settings.length() > 4000) {
-            throw new BizException(400, "界面设计配置内容过长");
-        }
+        validateThemePayload(settings);
         SysUser user = userMapper.selectById(me.getId());
         if (user == null) {
             throw new BizException(401, "用户不存在，请重新登录");
@@ -95,5 +96,56 @@ public class AuthService {
         user.setTheme(settings);
         user.setUpdatedAt(LocalDateTime.now());
         userMapper.updateById(user);
+    }
+
+    /** 读取组织默认主题（可匿名，供登录页与新用户继承） */
+    public String getOrgDefaultTheme() {
+        try {
+            SysConfig config = configMapper.selectOne(Wrappers.<SysConfig>lambdaQuery()
+                    .eq(SysConfig::getConfigKey, ORG_DEFAULT_THEME_KEY)
+                    .last("limit 1"));
+            return config == null ? null : config.getConfigValue();
+        } catch (Exception e) {
+            log.warn("读取组织默认主题失败（可能尚未建 sys_config 表）: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 管理员保存组织默认主题 */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveOrgDefaultTheme(String settings) {
+        LoginUser me = current();
+        if (!"admin".equals(me.getRole())) {
+            throw new BizException(403, "仅管理员可设置组织默认主题");
+        }
+        validateThemePayload(settings);
+        try {
+            SysConfig existed = configMapper.selectOne(Wrappers.<SysConfig>lambdaQuery()
+                    .eq(SysConfig::getConfigKey, ORG_DEFAULT_THEME_KEY)
+                    .last("limit 1"));
+            if (existed == null) {
+                SysConfig created = new SysConfig();
+                created.setConfigKey(ORG_DEFAULT_THEME_KEY);
+                created.setConfigValue(settings);
+                created.setRemark("组织默认界面主题");
+                created.setUpdatedAt(LocalDateTime.now());
+                configMapper.insert(created);
+            } else {
+                existed.setConfigValue(settings);
+                existed.setUpdatedAt(LocalDateTime.now());
+                configMapper.updateById(existed);
+            }
+            auditService.record(me.getUsername(), "ORG_THEME_SAVE", "sys_config", null, "保存组织默认主题");
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(500, "保存组织默认主题失败，请先执行 sql/patch_sys_config.sql：" + e.getMessage());
+        }
+    }
+
+    private void validateThemePayload(String settings) {
+        if (settings != null && settings.length() > THEME_MAX_LENGTH) {
+            throw new BizException(400, "界面设计配置内容过长");
+        }
     }
 }

@@ -43,4 +43,15 @@ public class AuthController {
         authService.saveTheme(request.getSettings());
         return R.ok();
     }
+
+    @GetMapping("/theme/default")
+    public R<String> getOrgDefaultTheme() {
+        return R.ok(authService.getOrgDefaultTheme());
+    }
+
+    @PutMapping("/theme/default")
+    public R<Void> saveOrgDefaultTheme(@RequestBody ThemeSaveRequest request) {
+        authService.saveOrgDefaultTheme(request.getSettings());
+        return R.ok();
+    }
 }

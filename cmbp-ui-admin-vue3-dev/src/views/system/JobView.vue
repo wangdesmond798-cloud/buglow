@@ -31,9 +31,9 @@
           <el-table-column label="重试" width="100">
             <template #default="{ row }">{{ row.retryCount }} 次 / {{ row.retryInterval }}ms</template>
           </el-table-column>
-          <el-table-column label="操作" width="300" fixed="right">
+          <el-table-column label="操作" width="320" min-width="280" fixed="right" class-name="col-actions">
             <template #default="{ row }">
-              <template v-if="isAdmin">
+              <div v-if="isAdmin" class="table-actions">
                 <el-button link type="primary" @click="openEdit(row as JobInfo)">编辑</el-button>
                 <el-button link :type="row.status === 1 ? 'warning' : 'success'" @click="toggleStatus(row as JobInfo)">
                   {{ row.status === 1 ? '暂停' : '开启' }}
@@ -41,8 +41,10 @@
                 <el-button link type="primary" @click="runOnce(row as JobInfo)">执行一次</el-button>
                 <el-button link type="info" @click="showNext(row as JobInfo)">下次执行</el-button>
                 <el-button link type="danger" @click="removeJob(row as JobInfo)">删除</el-button>
-              </template>
-              <el-button v-else link type="primary" @click="openLogs(row as JobInfo)">执行日志</el-button>
+              </div>
+              <div v-else class="table-actions">
+                <el-button link type="primary" @click="openLogs(row as JobInfo)">执行日志</el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>

@@ -118,8 +118,7 @@ mvn -f bf-server/pom.xml spring-boot:run            # 启动服务
 | 角色管理 | `/api/roles` | 列表、`GET /{id}/menus` 查菜单授权、增删改（新增/编辑时带 `menuIds` 保存授权） |
 | 菜单管理 | `/api/menus` | 列表、`GET /my` 当前用户可见菜单、增删改（树形，`type` 为 D 目录 / M 菜单 / B 按钮） |
 | 部门管理 | `/api/depts` | 列表与增删改（树形，有子部门或已挂用户时禁止删除） |
-| 界面设计 | 前端 `/system/theme` | 浅色/深色/跟随系统、6 种主色、侧边栏明暗、控件尺寸、圆角；实时预览，配置写入 `sys_user.theme` |
-| 列表设计 | 前端 `/system/list-design` | 全局配置每页条数、表格尺寸/边框/斑马纹/序号、列显隐与排序、高级筛选（启用/默认展开/每行条件数/筛选项显隐与顺序）、模糊查询（启用/占位提示/即时查询）；一次修改应用到所有列表，配置写入 `sys_user.theme.lists` |
+| 外观与列表 | 前端 `/system/theme` | Tab「界面外观」：深浅色、主色/自定义、侧栏、圆角、字号、内容宽、一键预设、登录品牌；Tab「列表设计」：分页/表格样式、列显隐、高级筛选、模糊查询。个人配置写入 `sys_user.theme`；管理员可「设为组织默认」（`sys_config.org_default_theme`）。旧地址 `/system/list-design` 会跳转到本页列表 Tab |
 | 消息提醒 | `/api/notify` | 我的消息（分页/未读数/最近消息/标记已读）、管理员维护消息模板、按模板给用户发送站内信；顶部铃铛显示未读数，`${key}` 占位符支持模板参数 |
 | 定时任务 | `/api/jobs` | 任务增删改、启停、立即执行、下次执行时间、处理器列表、调度器同步、调度日志；内置 `zentaoSyncJob`、`pendingBugNotifyJob`、`fixTaskTimeoutJob`、`demoJob` |
 

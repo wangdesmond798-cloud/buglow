@@ -25,8 +25,8 @@ export const LIST_COLUMNS: Record<ListKey, ColumnMeta[]> = {
     { key: 'sourceStatus', label: '禅道状态', width: 110 },
     { key: 'fixStatus', label: '解决/确认', width: 150 },
     { key: 'assignee', label: '责任人', width: 110 },
-    { key: 'changedDate', label: '更新时间', width: 170 },
-    { key: 'actions', label: '操作', width: 150, fixed: true, locked: true }
+    { key: 'changedDate', label: '更新时间', width: 160 },
+    { key: 'actions', label: '操作', width: 280, fixed: true, locked: true }
   ],
   requirements: [
     { key: 'id', label: '编号', width: 90 },
@@ -36,8 +36,8 @@ export const LIST_COLUMNS: Record<ListKey, ColumnMeta[]> = {
     { key: 'status', label: '需求状态', width: 120 },
     { key: 'priority', label: '优先级', width: 90 },
     { key: 'assignee', label: '负责人', width: 110 },
-    { key: 'changedDate', label: '更新时间', width: 170 },
-    { key: 'actions', label: '操作', width: 160, fixed: true, locked: true }
+    { key: 'changedDate', label: '更新时间', width: 160 },
+    { key: 'actions', label: '操作', width: 140, fixed: true, locked: true }
   ],
   tasks: [
     { key: 'id', label: '任务', width: 90 },
@@ -46,8 +46,8 @@ export const LIST_COLUMNS: Record<ListKey, ColumnMeta[]> = {
     { key: 'assignee', label: '执行人', width: 140 },
     { key: 'repo', label: '仓库', minWidth: 160 },
     { key: 'workBranch', label: '工作分支', minWidth: 200 },
-    { key: 'createdAt', label: '创建时间', width: 170 },
-    { key: 'actions', label: '操作', width: 220, fixed: true, locked: true }
+    { key: 'createdAt', label: '创建时间', width: 160 },
+    { key: 'actions', label: '操作', width: 240, fixed: true, locked: true }
   ]
 }
 
@@ -65,9 +65,9 @@ export const GLOBAL_COLUMNS: ColumnMeta[] = [
   { key: 'assignee', label: '责任人 / 执行人', width: 120 },
   { key: 'repo', label: '仓库', minWidth: 160 },
   { key: 'workBranch', label: '工作分支', minWidth: 200 },
-  { key: 'createdAt', label: '创建时间', width: 170 },
-  { key: 'changedDate', label: '更新时间', width: 170 },
-  { key: 'actions', label: '操作', width: 180, fixed: true, locked: true }
+  { key: 'createdAt', label: '创建时间', width: 160 },
+  { key: 'changedDate', label: '更新时间', width: 160 },
+  { key: 'actions', label: '操作', width: 280, fixed: true, locked: true }
 ]
 
 export const GLOBAL_COLUMN_KEYS = GLOBAL_COLUMNS.map(column => column.key)
