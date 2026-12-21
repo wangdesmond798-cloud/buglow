@@ -1,0 +1,210 @@
+# BugFlow · 禅道缺陷同步与 AI 修复闭环
+
+项目根目录：`F:\BUGFLOW\`。目录组织与命名严格参考 `F:\WH`：后端工程为 `BF-RDPM`（对应 `WH-RDPM`），前端工程为 `cmbp-ui-admin-vue3-dev`（与参考项目同名同分层），数据库与文档分目录放置。
+
+**闭环链路**：禅道 REST API → 本地需求与缺陷清单（按项目分模块） → Codex 通过 JSON API 抓取并创建任务 → Cursor 无头 CLI 修改代码 → 结果回传清单并人工复核。
+
+## 一、目录结构
+
+```
+F:\BUGFLOW\
+├── BF-RDPM\                        # 后端工程（对应 WH-RDPM，模块名 bf-* 对应 rdpm-*）
+│   ├── pom.xml                     # 父 POM：聚合 6 个后端模块
+│   ├── bf-dependencies/            # 依赖版本 BOM（对应 rdpm-dependencies）
+│   ├── bf-framework/               # 通用响应、异常、配置、审计、登录鉴权（对应 rdpm-framework）
+│   │   └── cn.bugflow.framework.{common,config,audit,auth}
+│   ├── bf-module-bug/              # 禅道同步、项目模块、需求清单、缺陷清单
+│   │   └── cn.bugflow.bug.{entity,mapper,dto,service,controller}
+│   ├── bf-module-task/             # 任务编排、结果回传、Cursor 执行器
+│   │   └── cn.bugflow.task.{entity,mapper,dto,service,controller}
+│   ├── bf-module-system/           # 系统管理：用户/角色/菜单/部门 + 消息提醒 + 定时任务（参考 rdpm-module-system / infra 轻量重写）
+│   │   └── cn.bugflow.system.{entity,mapper,dto,service,controller,job}
+│   └── bf-server/                  # 启动模块与配置（对应 rdpm-server）
+│       └── cn.bugflow.BugFlowApplication
+├── cmbp-ui-admin-vue3-dev\         # 前端工程（与参考项目同名；Vue 3 + Vite + TS + Element Plus）
+│   ├── src/
+│   │   ├── api/{auth,bugflow,system}/  # 接口层，按业务模块分目录
+│   │   ├── appviews/               # 应用级页面（Home 等）
+│   │   ├── assets/ components/ config/ directives/ hooks/
+│   │   ├── layout/                 # 布局（Layout.vue）
+│   │   ├── locales/ plugins/ store/ styles/ types/ utils/
+│   │   ├── views/bugflow/{bug,requirement,task,settings}/  # 业务页面按模块分层
+│   │   ├── views/login/            # 登录页
+│   │   └── views/system/{User,Role,Menu,Dept}View.vue  # 系统管理页面
+│   ├── .env / .env.local / .env.dev / .env.prod
+│   └── vite.config.ts              # 按 mode 读取环境变量（对齐参考项目写法）
+├── sql/
+│   └── schema.sql                  # 可移植建库脚本（任意本地 MySQL，含示例数据）
+├── db/                             # 项目专用 MySQL 实例（方式 B，可选）
+│   ├── my.ini                      # 端口 3307，仅监听 127.0.0.1
+│   ├── data/                       # 数据目录
+│   └── start-db.sh / stop-db.sh（另有 .bat 版本）
+├── docs/                           # 需求说明书
+├── .gitignore
+└── README.md
+```
+
+模块依赖方向：`framework ← module-bug ← module-task ← server`、`framework ← module-system ← server`（单向，无循环）。跨缺陷与任务的编排控制器放在 `bf-server`。Java 包名保留 `cn.bugflow.*`，仅工程与模块目录名对齐参考项目。
+
+**系统管理模块**（参考 `F:\WH` 的 `rdpm-module-system` 轻量重写）：未照搬 WH 的 480 个 Java 文件与 10 多个私有 starter，而是用项目现有技术栈实现等价的用户、角色、菜单、部门管理与登录鉴权，保证本机可编译可运行。所有 `/api/**` 接口除登录与任务机器人回调外均需 Bearer Token；系统管理写操作要求 admin 角色。
+
+## 二、环境要求（已在本机确认）
+
+| 组件 | 版本 | 说明 |
+| --- | --- | --- |
+| JDK | 17 | `D:\JDK17`，需设置 `JAVA_HOME` |
+| Maven | 3.9.14 | `D:\apache-maven-3.9.14` |
+| Node.js | 22.23.4 | npm 10.9.9 |
+| MySQL | 8.0.45 | 项目专用实例在 `F:\BUGFLOW\db\data`，端口 3307 |
+
+## 三、启动步骤
+
+### 1. 准备数据库（两种方式任选其一）
+
+**方式 A：用你自己本地的 MySQL 建库（推荐，脚本可移植）**
+
+`sql/schema.sql` 是一份完整、幂等的建库脚本：自动 `CREATE DATABASE bugflow`、建 18 张表及约束（业务表 + 需求表 + 项目成员 + 系统管理 + 消息提醒 + 定时任务）、插入 3 个示例模块、6 条示例缺陷、4 条示例需求，以及 3 个角色、4 个用户、15 个菜单、3 个部门、2 个消息模板和 3 个示例定时任务，重复执行不会产生重复数据。适用 MySQL 5.7 / 8.0，任意端口。
+
+已有旧库不想删库重建时，依次执行 `sql/patch_sys_user.sql`、`sql/patch_project_team.sql`、`sql/patch_notify_job.sql`、`sql/patch_requirement.sql` 与 `sql/patch_project_config.sql` 增量升级：前两者补齐系统管理、团队项目结构；第三者新增消息模板/消息/定时任务/调度日志 4 张表、2 个菜单、3 个示例任务并完成角色授权；第四者新增 `requirement` 需求表、「需求清单」菜单与 4 条示例需求；最后者新增项目级连接配置字段与 `project_member` 项目成员表、项目负责人 `manager` 角色、示例账号 `leader` / `admin123`（负责人默认负责订单服务项目）。另有 `sql/patch_project_repo.sql`：给项目增加代码仓库地址与默认基准分支字段，把仓库配置从「缺陷建任务」上移到「项目配置」；`sql/patch_source_type.sql`：给项目增加禅道同步维度字段（product/project），支持按项目维度拉取挂在 execution 下的 bug；`sql/patch_bug_status.sql`：给缺陷增加禅道双维度状态字段（resolve_status / confirm_status / source_status_name），列表与统计卡改以禅道状态为准。三者同样幂等，需在上述脚本之后执行。九者全幂等。全新安装直接用 `schema.sql` 即可（已含全部改动）。示例定时任务默认暂停，避免升级后立刻发送通知。首次启动后端仅会在空库时写入默认管理员 `admin` / `admin123`（登录后请尽快改密码）。
+
+```bash
+# 以本机 3306 实例为例，按提示输入你的 MySQL 密码
+"/c/Program Files/MySQL/MySQL Server 8.0/bin/mysql.exe" --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p < F:/BUGFLOW/sql/schema.sql
+```
+
+> 导入脚本务必带 `--default-character-set=utf8mb4`，否则中文菜单/部门名称在有些客户端下会写入成乱码。
+
+建完后**必须**让后端连到你这个实例——改 `BF-RDPM/bf-server/src/main/resources/application.yml` 的三行，或用环境变量覆盖（推荐后者，不改代码）：
+
+```bash
+export DB_URL='jdbc:mysql://localhost:3306/bugflow?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false'
+export DB_USER=root
+export DB_PASSWORD=你的MySQL密码
+```
+
+> 注意：端口、账号、密码必须三者与你的本地实例一致。之前 IDE 报 `Access denied ... (using password: YES)`，原因就是连接用了默认 3306 且带了错的密码，而项目脚本配的是 3307 空密码——两边不一致。用方式 A 时统一按上面三个变量设即不会再出现该错误。
+
+**方式 B：用项目自带的 3307 专用实例**
+
+```bash
+bash /f/BUGFLOW/db/start-db.sh     # 或双击 F:\BUGFLOW\db\start-db.bat
+```
+
+账号 `root`、密码为空，只监听 `127.0.0.1`，与本机原有 3306 实例隔离。关闭用 `bash /f/BUGFLOW/db/stop-db.sh`（或 `stop-db.bat`）。此方式下后端无需改配置（默认已连 3307 空密码）。
+
+### 2. 编译并启动后端
+
+```bash
+export JAVA_HOME=/d/JDK17
+export PATH=/d/JDK17/bin:$PATH
+
+cd /f/BUGFLOW/BF-RDPM
+mvn -DskipTests clean install                       # 全模块编译并安装到本地仓库
+mvn -f bf-server/pom.xml spring-boot:run            # 启动服务
+```
+
+接口根地址 `http://localhost:8080/api`，Swagger `http://localhost:8080/swagger-ui/index.html`。**数据源默认连项目专用 3307 空密码实例**；若用你自己的 3306 库，必须用 `DB_URL` / `DB_USER` / `DB_PASSWORD` 覆盖（见上一节方式 A）。在 IDE 里运行时，同样把这三个变量配到 Run Configuration 的环境变量中即可。服务端口可用 `SERVER_PORT` 覆盖（默认 8080）。
+
+> 排错：登录时报 `Unknown column 'dept_id' in 'field list'`，说明后端连到了**尚未升级**的旧库（通常是 3307）。该实例已执行过增量脚本；两个实例数据互相独立，确认你配的 `DB_URL` 指向哪一个。
+
+### 3. 业务功能与系统管理（需求 / 缺陷 / 登录 / 用户 / 角色 / 菜单 / 部门 / 界面设计 / 列表设计 / 消息提醒 / 定时任务）
+
+后端首次启动在空 `sys_user` 表写入默认管理员：**账号 `admin`，密码 `admin123`**。若已执行 `sql/schema.sql` 或 `sql/patch_project_team.sql`，还会内置两个示例用户用于验证团队隔离：`dev`（研发中心，密码 `admin123`，只见订单/支付服务）、`ops`（运营中心，密码 `admin123`，只见用户中心）。前端访问 `http://localhost:5173` 会先跳登录页，登录后先进入「我的项目」，侧边栏根据 `/api/menus/my` 返回的授权菜单动态渲染；在「菜单管理」里调整目录/菜单或改角色授权后，刷新页面即可生效。Mock 模式或接口暂不可用时自动回退到静态菜单。
+
+| 模块 | 接口前缀 | 主要接口 |
+| --- | --- | --- |
+| 登录鉴权 | `/api/auth` | `POST /login`、`GET /me`、`POST /logout`、`GET /theme`、`PUT /theme` 读取/保存个人界面设计 |
+| 用户管理 | `/api/users` | 分页列表、`POST` 新增、`PUT /{id}` 编辑、`DELETE /{id}` 删除、`POST /{id}/reset-password` 重置为 123456、`GET /{id}/roles` 查角色绑定 |
+| 角色管理 | `/api/roles` | 列表、`GET /{id}/menus` 查菜单授权、增删改（新增/编辑时带 `menuIds` 保存授权） |
+| 菜单管理 | `/api/menus` | 列表、`GET /my` 当前用户可见菜单、增删改（树形，`type` 为 D 目录 / M 菜单 / B 按钮） |
+| 部门管理 | `/api/depts` | 列表与增删改（树形，有子部门或已挂用户时禁止删除） |
+| 界面设计 | 前端 `/system/theme` | 浅色/深色/跟随系统、6 种主色、侧边栏明暗、控件尺寸、圆角；实时预览，配置写入 `sys_user.theme` |
+| 列表设计 | 前端 `/system/list-design` | 全局配置每页条数、表格尺寸/边框/斑马纹/序号、列显隐与排序、高级筛选（启用/默认展开/每行条件数/筛选项显隐与顺序）、模糊查询（启用/占位提示/即时查询）；一次修改应用到所有列表，配置写入 `sys_user.theme.lists` |
+| 消息提醒 | `/api/notify` | 我的消息（分页/未读数/最近消息/标记已读）、管理员维护消息模板、按模板给用户发送站内信；顶部铃铛显示未读数，`${key}` 占位符支持模板参数 |
+| 定时任务 | `/api/jobs` | 任务增删改、启停、立即执行、下次执行时间、处理器列表、调度器同步、调度日志；内置 `zentaoSyncJob`、`pendingBugNotifyJob`、`fixTaskTimeoutJob`、`demoJob` |
+
+鉴权规则：除 `/api/auth/login` 与任务机器人回调（`/api/tasks/next`、`/api/tasks/*/result`）外，所有接口需请求头 `Authorization: Bearer <token>`；系统管理的写操作（新增/编辑/删除/重置密码/授权）额外要求当前用户 `role=admin`。项目新增/编辑、项目凭证与成员维护要求 `role=admin` 或 `role=manager`，且负责人只能维护自己负责的项目。界面设计、列表设计属于个人偏好，任何登录用户都可通过 `PUT /api/auth/theme` 保存自己的样式；消息提醒写操作（模板维护、发送）和定时任务全部需要 admin。初始授权中普通用户可见缺陷清单、任务中心、界面设计、列表设计和消息提醒；项目负责人额外可见「系统配置」页面；定时任务仅管理员可见。
+
+**多项目与团队隔离**：禅道同步脚本按 `project_module.zentao_product_id`（禅道产品 ID）逐个产品抓取缺陷与需求，写库时给每条记录打上 `module_id`，因此多个项目的数据在库里天然隔离。每个项目通过 `project_module.dept_id` 归属一个团队（部门）；进入系统后默认打开「我的项目」入口页，只展示当前用户所属团队的项目卡片（admin 看全部），卡片上显示缺陷总数、待修复数与需求总数，并提供「需求 / 缺陷」两个入口按钮；点击进入对应项目的需求清单或缺陷清单（URL 带 `moduleId`），页面顶部显示当前项目名并可返回项目列表。后端 `/api/modules`、`/api/modules/cards`、`/api/bugs`、`/api/requirements` 按当前用户部门过滤，并通过 `project_member` 追加「被加入为项目成员」的项目，普通用户即使手改 URL 或直接调接口也看不到其他团队的数据。项目在「系统配置 → 项目配置」中新增与编辑，用户所属部门在「系统管理 → 用户管理」设置。
+
+**项目需求**：需求与缺陷并列为项目对象，菜单在「缺陷管理 → 需求清单」。数据来自禅道 story（`/api.php/v1/products/{id}/stories`）或页面手工新建，幂等键 `(source_system, source_story_id)` 保证重复同步不产生重复行；本地状态分为 `DRAFT / REVIEWING / DEVELOPING / TESTING / DONE`，禅道原始状态保留在 `source_status`。需求页支持按项目、状态、优先级、负责人、变更时间和关键字筛选，支持新增/编辑/删除。执行禅道同步时缺陷与需求一起拉取，完成提示会分别给出需求新增/更新数。
+
+**缺陷统计卡（禅道双维度）**：缺陷清单顶部四张卡以**禅道真实状态**为准，分两个独立维度：**已解决 / 未解决**（`resolve_status`，依据禅道 `resolution` 是否为空）、**已确认 / 未确认**（`confirm_status`，依据禅道 `confirmed` 字段）。两维度数字可重叠，不要求合计等于总数；列表「解决/确认」列与详情同时展示这两个维度及禅道中文状态名。点击卡片写入对应维度筛选并刷新列表，再次点击取消；统计卡数字本身稳定（忽略状态维度筛选，只随项目/严重度/优先级/责任人/日期/关键词变化）。系统内部的 `fix_status`（PENDING/RESOLVED/FIXED 等）仅用于建任务、标记已解决等修复闭环流程，不再作为列表主状态。
+
+高级筛选在缺陷清单支持：项目模块、解决状态（已解决/未解决）、确认状态（已确认/未确认）、禅道原始状态、修复状态、严重程度、优先级、责任人、变更时间区间；在需求清单支持：项目模块、需求状态、优先级、负责人、变更时间区间；在任务中心支持：任务状态、执行人、仓库、创建时间区间。各列表只显示自己支持的字段，字段的显示与顺序由「列表设计 → 高级筛选」全局控制。
+
+**模糊查询**：所有列表页（缺陷清单、需求清单、任务中心、用户、角色、菜单、部门）顶部都有一个共用的关键字搜索框，由「列表设计 → 模糊查询」全局配置是否显示、占位提示与是否即时查询。缺陷/任务走后端多字段 LIKE（标题、步骤、责任人、状态、仓库、分支等）；用户管理走后端 `keyword`；角色/菜单/部门在本地按名称、编码等字段匹配，菜单与部门按树形保留命中节点及其祖先。
+
+**消息提醒与定时任务**：消息提醒迁移自 WH 的站内信（模板 / 消息 / 我的消息 / 未读徽标），但去掉了会员体系与邮件短信依赖。定时任务迁移自 WH 的 `infra_job + infra_job_log` 模型，用 Spring `TaskScheduler` 替代 Quartz，仍支持 CRON（兼容 Quartz 7 段写法，自动去掉年份段）、启停、立即执行、失败重试和调度日志。任务与处理器通过 `handler_name` 解耦，新增处理器只需实现 `cn.bugflow.system.job.JobHandler` 并注册为 Spring Bean。任务执行结果会写入 `infra_job_log`，其中内置任务会调用消息提醒服务发送站内信。CRON 示例：`0 0/15 * * * ?` 表示每 15 分钟执行一次。
+
+**项目配置与项目成员**：「系统配置 → 项目配置」新增/编辑项目时分为四个页签：基础信息（编码、名称、禅道产品 ID、负责人、描述、启用）、问题记录连接（地址、账号、密码、扩展配置 JSON）、代码仓库（仓库地址、默认基准分支）、项目成员。代码仓库是项目级配置：在缺陷清单点「建任务」时不再填写仓库/分支，弹窗只读展示所属项目配置的仓库（未配置时给出引导，负责人可点「去配置」直接跳到该项目的代码仓库页签）；后端 `POST /api/tasks` 按缺陷所属项目的 `repo/default_branch` 写入任务，忽略前端传值，因此任务保存的是创建时项目配置的快照，之后改项目配置不影响历史任务。每个项目可单独填写问题记录系统的地址/账号/密码，同步时优先使用项目自己的凭证，未填写才回退全局环境变量；缺陷与需求的原链接也会按项目地址生成可点击 URL。密码用 AES-GCM 加密落库，列表接口不返回密码，只有管理员或项目负责人可通过 `GET /api/modules/{id}/credentials` 读取解密值；编辑时留空表示不修改。加密密钥来自环境变量 `BUGFLOW_CRYPTO_SECRET`（默认 `bugflow-local-secret-change-me`，部署时务必修改；修改后旧密文无法解密）。项目成员分 `OWNER` 与 `MEMBER`：创建项目的用户自动成为负责人且不可被移除，普通成员可在自己团队的「我的项目」中看到该项目；负责人只能维护自己负责的项目，管理员可维护全部。禅道真实接入环境变量：`ZENTAO_BASE_URL`、`ZENTAO_ACCOUNT`、`ZENTAO_PASSWORD`、`ZENTAO_SYNC_ENABLED`；一次同步会同时拉取 bugs 与 stories，接口返回的 `inserted/updated` 为两者合计，`storyInserted/storyUpdated` 为其中需求数。Cursor 执行开关 `CURSOR_ENABLED`（默认关闭）。
+
+**同步维度（关键）**：项目配置里的「同步维度」决定用哪个禅道接口——`product`（按产品，默认）走 `/products/{id}/bugs`，`project`（按项目）走 `/projects/{id}/bugs`。禅道里 bug 既可挂产品也可挂项目/执行，很多项目（如本例「科研数字化管理运营平台」）在产品维度查不到 bug、但项目维度有数百条，此时必须选「按项目」并把禅道 ID 填成**项目 ID**。判断方法：用 token 分别请求两个接口看 `total` 哪个不为 0。
+
+**同步排错要点**：①「问题记录地址」必须填禅道**根地址**（如 `http://10.10.7.161/zentao`），不能填 `project-bug-1693.html` 之类的具体页面地址——后端会在根地址后拼 `/api.php/v1/tokens`、`/api.php/v1/products/{id}/bugs` 等接口路径；填错会得到 302 跳登录页而非 JSON。②「禅道 ID」要按同步维度填真实 ID：按产品填产品 ID、按项目填项目 ID（bug 详情页 URL 里的数字常常是项目 ID 而非产品 ID）；先用对应接口 + Token 头验证 `total`。③字段映射已兼容禅道 REST 真实返回：`pri`→优先级、`severity` 数字 1-4→致命/严重/一般/轻微、`assignedTo` 对象/账号、ISO 带 Z 的 UTC 时间与 `openedDate/lastEditedDate` 兜底、steps HTML 清洗为纯文本。④同步会遍历所有启用且配了禅道 ID 的项目，**未配置连接的项目会被跳过**（结果里的 `skippedProjects`），单个项目连接失败也不影响其它项目，错误累积在 `error` 字段；不再出现"一个项目没配导致整批同步中断"。⑤禅道需 16.5+ 才支持 REST API v1。
+
+### 4. 启动前端
+
+```bash
+cd /f/BUGFLOW/cmbp-ui-admin-vue3-dev
+npm install
+npm run dev            # http://localhost:5173，自动加载 .env + .env.local
+```
+
+`npm run dev:dev` 走 dev 模式，`npm run build` 走 prod 模式构建，`npm run build:prod` 同上，`npm run ts:check` 只做类型检查。环境变量命名对齐参考项目：`VITE_PORT`（端口）、`VITE_BASE_URL`（后端地址）、`VITE_API_URL`（接口前缀）、`VITE_API_BASE`（前端 baseURL）、`VITE_USE_MOCK`（是否用内置示例数据，当前 `false` 读真实后端）。
+
+## 四、主要接口
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/api/auth/login` | 账号密码登录，返回 token 与用户信息 |
+| GET | `/api/auth/me` | 当前登录用户 |
+| POST | `/api/auth/logout` | 退出登录 |
+| GET | `/api/modules` | 当前用户可见的项目列表（按部门 + 项目成员过滤） |
+| GET | `/api/modules/cards` | 项目入口卡片（含缺陷总数/待修复数/需求总数） |
+| POST | `/api/modules` | 新增项目（admin / manager） |
+| PUT | `/api/modules/{id}` | 编辑项目与项目级连接配置（admin / 负责人） |
+| GET | `/api/modules/{id}/credentials` | 读取项目连接凭证，密码解密（admin / 负责人） |
+| GET | `/api/modules/{id}/members` | 项目成员列表 |
+| PUT | `/api/modules/{id}/members` | 维护普通成员，负责人固定保留（admin / 负责人） |
+| GET | `/api/bugs` | 缺陷清单（moduleId / fixStatus / severity / keyword / 分页） |
+| GET | `/api/bugs/stats` | 缺陷统计（禅道双维度：已解决/未解决/已确认/未确认/合计，忽略状态维度筛选） |
+| GET | `/api/bugs/{id}` | 缺陷详情 |
+| GET | `/api/bugs/{id}/tasks` | 缺陷关联任务 |
+| POST | `/api/bugs/{id}/ignore` | 标记忽略 |
+| POST | `/api/bugs/{id}/resolve` | 标记已解决（进入 `RESOLVED`） |
+| GET | `/api/requirements` | 需求清单（moduleId / status / priority / assignee / keyword / 分页） |
+| GET | `/api/requirements/{id}` | 需求详情 |
+| POST | `/api/requirements` | 新建需求 |
+| PUT | `/api/requirements/{id}` | 编辑需求 |
+| DELETE | `/api/requirements/{id}` | 删除需求 |
+| POST | `/api/sync/run` | 手动触发禅道同步 |
+| GET | `/api/sync/logs` | 最近 20 条同步日志 |
+| POST | `/api/tasks` | 创建任务（幂等键必填） |
+| POST | `/api/tasks/{id}/assign` | 指派任务 |
+| GET | `/api/tasks/next` | 执行器领取任务 |
+| GET | `/api/tasks/{id}` | 任务详情与修复结果 |
+| POST | `/api/tasks/{id}/result` | 回传修复结果（幂等键必填） |
+| POST | `/api/tasks/{id}/review` | 人工复核 |
+| GET | `/api/notify/my` | 我的消息分页（`keyword/readStatus` 筛选） |
+| GET | `/api/notify/my/unread-count` | 当前用户未读消息数（顶部铃铛轮询） |
+| PUT | `/api/notify/my/read` | 批量标记消息为已读 |
+| GET/POST | `/api/notify/templates` | 管理员查询/新增消息模板 |
+| POST | `/api/notify/send` | 管理员按模板给用户发送站内信 |
+| GET/POST | `/api/jobs` | 定时任务分页/新增 |
+| PUT | `/api/jobs/{id}/status` | 启动或暂停任务 |
+| PUT | `/api/jobs/{id}/trigger` | 立即执行一次任务 |
+| GET | `/api/jobs/{id}/next-times` | 查看接下来 N 次执行时间 |
+| GET | `/api/jobs/logs` | 调度日志分页（`jobId/status/keyword` 筛选） |
+
+## 五、已实现与未实现
+
+**已实现**：多模块后端骨架；项目负责人角色与项目级连接配置（地址/账号/密码/扩展配置）、项目成员管理、项目凭证加密存储与按项目同步；禅道 REST 客户端（bugs + stories 同步）；按 `(source_system, source_bug_id)` 与 `(source_system, source_story_id)` 唯一键的幂等同步；按项目模块分页筛选的需求清单与缺陷清单、缺陷四状态统计卡与点击筛选；任务幂等创建/指派/领取/回传/复核；审计日志；登录鉴权（`sys_user` + Bearer Token，默认账号 `admin` / `admin123`）；用户/角色/菜单/部门管理与按授权动态渲染的侧边栏；界面设计（主题模式/主色/侧边栏/尺寸/圆角）与列表设计（全局分页、表格样式、列显隐排序、高级筛选与模糊查询配置），均按账号持久化；消息提醒（模板/站内信/我的消息/未读徽标）与定时任务（CRON 调度/启停/立即执行/重试/调度日志/内置任务处理器）；前端页面与 Mock 模式；项目专用数据库。除登录与执行器领取/回传外，其余 `/api/**` 需携带登录 token。
+
+**未实现（后续迭代）**：Cursor 真实代码修改（默认关闭）；禅道状态回写；邮件/短信/企微告警渠道；操作日志与登录日志页面。
+
+**安全边界**：Cursor 执行器默认关闭；代码修改必须经隔离分支 + 人工复核，不自动合并主干。
+
+## 六、需求说明书
+
+`docs/禅道缺陷同步与AI修复闭环系统需求说明书.docx`

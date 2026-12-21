@@ -1,0 +1,19 @@
+target/
+node_modules/
+dist/
+dist-prod/
+*.log
+.idea/
+.vscode/
+db/data/
+db/mysql.pid
+*.pid
+# 禅道同步下载的截图（运行时数据，体积大，不入库）
+uploads/
+BF-RDPM/uploads/
+# 本地环境覆盖文件（含个人联调地址）
+*.local
+.env.local
+# 系统临时文件
+.DS_Store
+Thumbs.db

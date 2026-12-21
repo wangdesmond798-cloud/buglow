@@ -1,0 +1,302 @@
+export interface R<T> {
+  code: number
+  message: string
+  data: T
+}
+
+export interface ProjectModule {
+  id: number
+  code: string
+  name: string
+  description?: string
+  deptId?: number
+  zentaoProductId?: number
+  /** 禅道同步维度：product=按产品 / project=按项目 */
+  sourceType?: string
+  owner?: string
+  enabled: number
+  /** 问题记录系统地址（禅道 Base URL），为空时回退全局配置 */
+  issueUrl?: string
+  issueAccount?: string
+  /** 编辑时传明文；列表不返回，留空表示不修改 */
+  issuePassword?: string
+  /** 项目扩展配置 JSON */
+  configJson?: string
+  /** 代码仓库地址（项目级配置，建任务时自动读取） */
+  repo?: string
+  /** 默认基准分支 */
+  defaultBranch?: string
+}
+
+export interface ProjectCredential {
+  moduleId: number
+  issueUrl?: string
+  issueAccount?: string
+  issuePassword?: string
+  configJson?: string
+  repo?: string
+  defaultBranch?: string
+}
+
+export interface ProjectMemberVO {
+  userId: number
+  username?: string
+  nickname?: string
+  role: string
+  deptId?: number
+}
+
+/** 项目入口页卡片：项目 + 缺陷统计 */
+export interface ProjectCard {
+  id: number
+  code: string
+  name: string
+  description?: string
+  deptId?: number
+  zentaoProductId?: number
+  owner?: string
+  bugCount: number
+  openCount: number
+  requirementCount: number
+  requirementDoneCount: number
+}
+
+export interface BugItem {
+  id: number
+  moduleId: number
+  moduleName?: string
+  title: string
+  severity?: string
+  priority?: string
+  sourceStatus?: string
+  /** 禅道中文状态名：已关闭/激活/已确认/过期Bug 等 */
+  sourceStatusName?: string
+  /** 禅道解决维度：SOLVED=已解决 / UNSOLVED=未解决 */
+  resolveStatus?: string
+  /** 禅道确认维度：CONFIRMED=已确认 / UNCONFIRMED=未确认 */
+  confirmStatus?: string
+  fixStatus: string
+  steps?: string
+  assignee?: string
+  changedDate?: string
+  sourceBugId?: number
+}
+
+/** 项目需求：禅道 story 同步或手工维护 */
+export interface RequirementItem {
+  id: number
+  moduleId: number
+  moduleName?: string
+  title: string
+  description?: string
+  sourceStatus?: string
+  status: string
+  priority?: string
+  assignee?: string
+  changedDate?: string
+  sourceStoryId?: number
+}
+
+/** 缺陷列表顶部统计（四种口径互斥） */
+export interface BugStats {
+  /** 已解决（禅道 resolveStatus=SOLVED） */
+  resolved: number
+  /** 未解决（禅道 resolveStatus=UNSOLVED） */
+  unresolved: number
+  /** 已确认（禅道 confirmStatus=CONFIRMED） */
+  confirmed: number
+  /** 未确认（禅道 confirmStatus=UNCONFIRMED） */
+  unconfirmed: number
+  total: number
+}
+
+export interface FixTask {
+  id: number
+  bugId: number
+  status: string
+  assignee?: string
+  repo?: string
+  baseBranch?: string
+  workBranch?: string
+  acceptance?: string
+  timeoutAt?: string
+  createdAt?: string
+}
+
+export interface FixResult {
+  id: number
+  taskId: number
+  testPassed: number
+  testSummary?: string
+  changedFiles?: string
+  commitList?: string
+  errorMessage?: string
+  durationMs?: number
+  createdAt?: string
+}
+
+export interface SyncLog {
+  id: number
+  startedAt?: string
+  finishedAt?: string
+  fetched: number
+  inserted: number
+  updatedCount?: number
+  skipped: number
+  error?: string
+}
+
+export interface PageResult<T> {
+  records: T[]
+  total: number
+  size: number
+  current: number
+}
+
+export interface LoginUser {
+  id: number
+  username: string
+  nickname?: string
+  role: string
+  deptId?: number
+}
+
+export interface LoginResult {
+  token: string
+  user: LoginUser
+}
+
+// ---------------- 系统管理 ----------------
+
+export interface SysUser {
+  id?: number
+  username: string
+  password?: string
+  nickname?: string
+  role?: string
+  deptId?: number
+  phone?: string
+  email?: string
+  enabled: number
+  lastLoginAt?: string
+  createdAt?: string
+}
+
+export interface SysRole {
+  id?: number
+  name: string
+  code: string
+  description?: string
+  enabled: number
+  menuIds?: number[]
+  createdAt?: string
+}
+
+export interface SysMenu {
+  id?: number
+  parentId: number
+  name: string
+  code?: string
+  type: 'D' | 'M' | 'B'
+  path?: string
+  component?: string
+  icon?: string
+  sort?: number
+  visible: number
+  enabled: number
+  children?: SysMenu[]
+}
+
+export interface SysDept {
+  id?: number
+  parentId: number
+  name: string
+  code?: string
+  leader?: string
+  sort?: number
+  enabled: number
+  children?: SysDept[]
+}
+
+export interface PageQuery {
+  pageNum?: number
+  pageSize?: number
+  keyword?: string
+}
+
+// ---------------- 消息提醒与定时任务 ----------------
+
+export interface NotifyTemplate {
+  id?: number
+  name: string
+  code: string
+  type: number
+  nickname: string
+  content: string
+  status: number
+  remark?: string
+  createdAt?: string
+}
+
+export interface NotifyMessage {
+  id: number
+  userId: number
+  userType?: number
+  templateCode: string
+  templateNickname?: string
+  templateContent: string
+  templateParams?: string
+  templateType?: number
+  readStatus: number
+  readTime?: string
+  createdAt?: string
+}
+
+export interface NotifyMessageQuery extends PageQuery {
+  userId?: number
+  readStatus?: number
+  templateCode?: string
+  createdDateFrom?: string
+  createdDateTo?: string
+}
+
+export interface NotifySendRequest {
+  userId: number
+  templateCode?: string
+  content?: string
+  type?: number
+  params?: Record<string, unknown>
+}
+
+export interface JobInfo {
+  id?: number
+  name: string
+  status: number
+  handlerName: string
+  handlerParam?: string
+  cronExpression: string
+  retryCount: number
+  retryInterval: number
+  monitorTimeout?: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface JobLog {
+  id: number
+  jobId: number
+  handlerName: string
+  handlerParam?: string
+  executeIndex: number
+  beginTime?: string
+  endTime?: string
+  duration?: number
+  status: number
+  result?: string
+  createdAt?: string
+}
+
+export interface JobLogQuery extends PageQuery {
+  jobId?: number
+  status?: number
+}

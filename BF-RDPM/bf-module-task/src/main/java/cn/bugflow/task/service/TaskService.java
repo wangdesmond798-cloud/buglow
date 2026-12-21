@@ -1,0 +1,217 @@
+package cn.bugflow.task.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import cn.bugflow.framework.audit.AuditService;
+import cn.bugflow.framework.common.BizException;
+import cn.bugflow.task.dto.ReviewRequest;
+import cn.bugflow.task.dto.TaskQuery;
+import cn.bugflow.task.dto.TaskCreateRequest;
+import cn.bugflow.task.dto.TaskResultRequest;
+import cn.bugflow.bug.entity.Bug;
+import cn.bugflow.bug.entity.ProjectModule;
+import cn.bugflow.task.entity.FixResult;
+import cn.bugflow.task.entity.FixTask;
+import cn.bugflow.bug.mapper.BugMapper;
+import cn.bugflow.bug.mapper.ProjectModuleMapper;
+import cn.bugflow.task.mapper.FixResultMapper;
+import cn.bugflow.task.mapper.FixTaskMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.List;
+import java.util.Set;
+
+@Service
+@RequiredArgsConstructor
+public class TaskService {
+
+    private static final Set<String> ACTIVE = Set.of("CREATED", "ASSIGNED", "FIXING", "REVIEWING");
+
+    private final FixTaskMapper taskMapper;
+    private final FixResultMapper resultMapper;
+    private final BugMapper bugMapper;
+    private final ProjectModuleMapper moduleMapper;
+    private final AuditService auditService;
+
+    @Value("${ai.cursor.timeout-seconds:600}")
+    private long timeoutSeconds;
+
+    @Transactional
+    public FixTask create(TaskCreateRequest req) {
+        FixTask existed = taskMapper.selectOne(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getIdempotencyKey, req.getIdempotencyKey())
+                .last("limit 1"));
+        if (existed != null) {
+            return existed;
+        }
+        Bug bug = bugMapper.selectById(req.getBugId());
+        if (bug == null) {
+            throw new BizException(404, "缺陷不存在");
+        }
+        Long active = taskMapper.selectCount(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getBugId, req.getBugId())
+                .in(FixTask::getStatus, ACTIVE));
+        if (active != null && active > 0) {
+            throw new BizException(409, "该缺陷已有进行中的任务，请先取消或关闭");
+        }
+
+        // 代码仓库属于项目级配置，建任务时从缺陷所属项目读取，不接受前端传值
+        ProjectModule module = moduleMapper.selectById(bug.getModuleId());
+        String repo = module == null ? null : module.getRepo();
+        String baseBranch = module == null || module.getDefaultBranch() == null || module.getDefaultBranch().isBlank()
+                ? "main" : module.getDefaultBranch();
+
+        FixTask task = new FixTask();
+        task.setBugId(req.getBugId());
+        task.setIdempotencyKey(req.getIdempotencyKey());
+        task.setRepo(repo);
+        task.setBaseBranch(baseBranch);
+        task.setWorkBranch("fix/bug-" + req.getBugId() + "-" + System.currentTimeMillis());
+        task.setStatus("CREATED");
+        task.setAcceptance(req.getAcceptance() == null ? "" : String.join("; ", req.getAcceptance()));
+        task.setTimeoutAt(LocalDateTime.now().plusSeconds(timeoutSeconds));
+        taskMapper.insert(task);
+        auditService.record("system", "TASK_CREATE", "FIX_TASK", task.getId(), req.getIdempotencyKey());
+        return task;
+    }
+
+    @Transactional
+    public FixTask assign(Long taskId, String actor) {
+        FixTask task = requireTask(taskId);
+        if (!"CREATED".equals(task.getStatus())) {
+            throw new BizException(409, "只有 CREATED 状态的任务可以指派");
+        }
+        task.setStatus("ASSIGNED");
+        task.setAssignee(actor);
+        taskMapper.updateById(task);
+        auditService.record(actor, "TASK_ASSIGN", "FIX_TASK", taskId, null);
+        return task;
+    }
+
+    @Transactional
+    public FixTask claimNext(String executor) {
+        FixTask task = taskMapper.selectOne(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getStatus, "ASSIGNED")
+                .orderByAsc(FixTask::getCreatedAt)
+                .last("limit 1"));
+        if (task == null) {
+            return null;
+        }
+        task.setStatus("FIXING");
+        task.setAssignee(executor);
+        taskMapper.updateById(task);
+        Bug bug = bugMapper.selectById(task.getBugId());
+        if (bug != null) {
+            bug.setFixStatus("FIXING");
+            bugMapper.updateById(bug);
+        }
+        auditService.record(executor, "TASK_CLAIM", "FIX_TASK", task.getId(), null);
+        return task;
+    }
+
+    @Transactional
+    public FixResult submitResult(Long taskId, TaskResultRequest req) {
+        FixResult existed = resultMapper.selectOne(Wrappers.<FixResult>lambdaQuery()
+                .eq(FixResult::getIdempotencyKey, req.getIdempotencyKey())
+                .last("limit 1"));
+        if (existed != null) {
+            return existed;
+        }
+        FixTask task = requireTask(taskId);
+        if (!"FIXING".equals(task.getStatus())) {
+            throw new BizException(409, "任务不在修复中状态，拒绝回传");
+        }
+
+        FixResult result = new FixResult();
+        result.setTaskId(taskId);
+        result.setIdempotencyKey(req.getIdempotencyKey());
+        result.setCommitList(req.getCommitList());
+        result.setChangedFiles(req.getChangedFiles());
+        result.setTestSummary(req.getTestSummary());
+        result.setTestPassed(Boolean.TRUE.equals(req.getTestPassed()) ? 1 : 0);
+        result.setDurationMs(req.getDurationMs());
+        result.setErrorMessage(req.getErrorMessage());
+        resultMapper.insert(result);
+
+        boolean passed = Boolean.TRUE.equals(req.getTestPassed());
+        task.setStatus(passed ? "REVIEWING" : "FAILED");
+        taskMapper.updateById(task);
+        Bug bug = bugMapper.selectById(task.getBugId());
+        if (bug != null) {
+            bug.setFixStatus(passed ? "REVIEWING" : "FAILED");
+            bugMapper.updateById(bug);
+        }
+        auditService.record("executor", "TASK_RESULT", "FIX_TASK", taskId, req.getTestSummary());
+        return result;
+    }
+
+    @Transactional
+    public FixTask review(Long taskId, ReviewRequest req) {
+        FixTask task = requireTask(taskId);
+        if (!"REVIEWING".equals(task.getStatus())) {
+            throw new BizException(409, "只有待复核状态的任务可以复核");
+        }
+        boolean approved = Boolean.TRUE.equals(req.getApproved());
+        task.setStatus(approved ? "FIXED" : "PENDING");
+        taskMapper.updateById(task);
+        Bug bug = bugMapper.selectById(task.getBugId());
+        if (bug != null) {
+            bug.setFixStatus(approved ? "FIXED" : "PENDING");
+            bugMapper.updateById(bug);
+        }
+        auditService.record("reviewer", approved ? "TASK_APPROVE" : "TASK_REJECT", "FIX_TASK", taskId, req.getComment());
+        return task;
+    }
+
+    public List<FixTask> list(TaskQuery q) {
+        TaskQuery query = q == null ? new TaskQuery() : q;
+        return taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
+                .eq(query.getStatus() != null && !query.getStatus().isBlank(), FixTask::getStatus, query.getStatus())
+                .like(query.getAssignee() != null && !query.getAssignee().isBlank(), FixTask::getAssignee, query.getAssignee())
+                .like(query.getRepo() != null && !query.getRepo().isBlank(), FixTask::getRepo, query.getRepo())
+                .and(query.getKeyword() != null && !query.getKeyword().isBlank(),
+                        w -> w.like(FixTask::getRepo, query.getKeyword())
+                                .or().like(FixTask::getWorkBranch, query.getKeyword())
+                                .or().like(FixTask::getAcceptance, query.getKeyword())
+                                .or().like(FixTask::getAssignee, query.getKeyword())
+                                .or().like(FixTask::getStatus, query.getKeyword())
+                                .or().like(FixTask::getBaseBranch, query.getKeyword()))
+                .ge(query.getCreatedDateFrom() != null && !query.getCreatedDateFrom().isBlank(),
+                        FixTask::getCreatedAt, query.getCreatedDateFrom() != null && !query.getCreatedDateFrom().isBlank()
+                                ? LocalDate.parse(query.getCreatedDateFrom()).atStartOfDay() : null)
+                .le(query.getCreatedDateTo() != null && !query.getCreatedDateTo().isBlank(),
+                        FixTask::getCreatedAt, query.getCreatedDateTo() != null && !query.getCreatedDateTo().isBlank()
+                                ? LocalDate.parse(query.getCreatedDateTo()).atTime(LocalTime.MAX) : null)
+                .orderByDesc(FixTask::getCreatedAt));
+    }
+
+    public FixTask get(Long id) {
+        return requireTask(id);
+    }
+
+    public List<FixTask> byBug(Long bugId) {
+        return taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getBugId, bugId)
+                .orderByDesc(FixTask::getCreatedAt));
+    }
+
+    public FixResult resultOf(Long taskId) {
+        return resultMapper.selectOne(Wrappers.<FixResult>lambdaQuery()
+                .eq(FixResult::getTaskId, taskId)
+                .orderByDesc(FixResult::getId)
+                .last("limit 1"));
+    }
+
+    private FixTask requireTask(Long id) {
+        FixTask task = taskMapper.selectById(id);
+        if (task == null) {
+            throw new BizException(404, "任务不存在");
+        }
+        return task;
+    }
+}

@@ -1,0 +1,33 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: bugflow-server
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/bugflow?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:wyx010811}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  mvc:
+    pathmatch:
+      matching-strategy: ant_path_matcher
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+# 禅道接入配置：真实值通过环境变量注入，默认值留空以便本地先启动框架
+zentao:
+  base-url: ${ZENTAO_BASE_URL:}
+  account: ${ZENTAO_ACCOUNT:}
+  password: ${ZENTAO_PASSWORD:}
+  sync-enabled: ${ZENTAO_SYNC_ENABLED:false}
+
+# AI 执行器配置：默认关闭，避免误触发代码修改
+ai:
+  cursor:
+    enabled: ${CURSOR_ENABLED:false}
+    command: ${CURSOR_COMMAND:agent}
+    timeout-seconds: ${CURSOR_TIMEOUT:600}

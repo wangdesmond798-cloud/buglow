@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>cn.bugflow</groupId>
+        <artifactId>bf-rdpm</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>bf-module-system</artifactId>
+    <name>bf-module-system</name>
+    <description>系统管理：用户、角色、菜单、部门（轻量重写）</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>cn.bugflow</groupId>
+            <artifactId>bf-framework</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cn.bugflow</groupId>
+            <artifactId>bf-module-bug</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>cn.bugflow</groupId>
+            <artifactId>bf-module-task</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
+</project>

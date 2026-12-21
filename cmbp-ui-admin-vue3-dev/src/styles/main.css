@@ -1,0 +1,220 @@
+:root {
+  color-scheme: light;
+  --bf-primary: #0b7285;
+  --bf-radius: 8px;
+  --bf-sidebar-bg: #1e293b;
+  --bf-sidebar-text: #cbd5e1;
+  --bf-sidebar-active-bg: var(--bf-primary);
+  --bf-header-bg: #fff;
+  --bf-page-bg: #f5f7fa;
+  --bf-card-bg: #fff;
+  --bf-text: #1f2937;
+  --bf-border: #e5e7eb;
+}
+
+html.dark {
+  color-scheme: dark;
+  --bf-sidebar-bg: #0b1220;
+  --bf-sidebar-text: #cbd5e1;
+  --bf-header-bg: #111827;
+  --bf-page-bg: #0f172a;
+  --bf-card-bg: #1e293b;
+  --bf-text: #e5e7eb;
+  --bf-border: #334155;
+}
+
+html[data-sidebar='light'] {
+  --bf-sidebar-bg: #fff;
+  --bf-sidebar-text: #334155;
+}
+
+html[data-sidebar='light'] .brand {
+  border-bottom-color: var(--bf-border);
+  color: var(--bf-text);
+}
+
+html[data-sidebar='light'] .app-menu .el-menu-item.is-active {
+  color: #fff;
+}
+
+html[data-sidebar='light'] .aside-foot {
+  color: #94a3b8;
+}
+
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+  color: var(--bf-text);
+  background: var(--bf-page-bg);
+}
+.app-shell { height: 100%; }
+.app-aside {
+  background: var(--bf-sidebar-bg);
+  color: var(--bf-sidebar-text);
+  display: flex;
+  flex-direction: column;
+}
+.brand {
+  height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 20px;
+  font-size: 18px;
+  font-weight: 700;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--bf-radius);
+  background: var(--bf-primary);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+.app-menu {
+  background: transparent;
+  border-right: none;
+  flex: 1;
+}
+.app-menu .el-menu-item,
+.app-menu .el-sub-menu__title {
+  color: var(--bf-sidebar-text);
+}
+.app-menu .el-menu-item.is-active {
+  background: var(--bf-sidebar-active-bg);
+  color: #fff;
+}
+.aside-foot {
+  padding: 16px 20px;
+  font-size: 11px;
+  color: #64748b;
+}
+.app-header {
+  background: var(--bf-header-bg);
+  border-bottom: 1px solid var(--bf-border);
+  color: var(--bf-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.header-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--bf-text);
+  font-size: 14px;
+}
+.login-page {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at top left, var(--bf-primary) 0%, transparent 42%),
+    linear-gradient(160deg, #0f172a 0%, #1e293b 55%, #0f172a 100%);
+}
+.login-panel {
+  width: 920px;
+  max-width: calc(100% - 32px);
+  min-height: 420px;
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  background: #fff;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+.login-brand {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 56px 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.login-brand .brand-mark {
+  width: 48px;
+  height: 48px;
+  font-size: 18px;
+  margin-bottom: 20px;
+}
+.login-brand h1 {
+  margin: 0 0 12px;
+  font-size: 32px;
+}
+.login-brand p {
+  margin: 0;
+  color: #94a3b8;
+  line-height: 1.6;
+}
+.login-form {
+  padding: 56px 48px;
+}
+.login-form h2 {
+  margin: 0 0 28px;
+  font-size: 22px;
+  color: #0f172a;
+}
+.login-btn {
+  width: 100%;
+}
+.login-hint {
+  margin: 16px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+  text-align: center;
+}
+@media (max-width: 800px) {
+  .login-panel {
+    grid-template-columns: 1fr;
+  }
+  .login-brand {
+    padding: 32px 28px;
+  }
+  .login-form {
+    padding: 32px 28px 40px;
+  }
+}
+.app-main { padding: 20px; overflow: auto; }
+.page-card {
+  background: var(--bf-card-bg);
+  border-radius: var(--bf-radius);
+  padding: 18px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+/* 表格内容跟随全局圆角，避免圆角设置后仍是直角 */
+.page-card .el-table {
+  border-radius: var(--bf-radius);
+}
+.page-card .el-table::before {
+  border-radius: var(--bf-radius);
+}
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.status-dot { font-weight: 600; }
+.notify-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 14px;
+}
