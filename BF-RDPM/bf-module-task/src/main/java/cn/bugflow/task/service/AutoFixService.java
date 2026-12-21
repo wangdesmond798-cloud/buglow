@@ -74,14 +74,17 @@ public class AutoFixService {
         result.setBranch(task.getWorkBranch());
 
         try {
+            log.info("一键修复开始 bugId={} taskId={} 工作副本={} 基准分支={}", bugId, task.getId(), workspace, baseBranch);
             String dirty = git(workspace, "status", "--porcelain");
             if (StringUtils.hasText(dirty)) {
                 throw new BizException(409, "本地工作副本存在未提交改动，请先提交或暂存后再触发自动修复");
             }
             String baseRef = resolveBaseRef(workspace, baseBranch);
             git(workspace, "checkout", "-B", task.getWorkBranch(), baseRef);
+            log.info("已切换工作分支 bugId={} taskId={} 分支={}", bugId, task.getId(), task.getWorkBranch());
 
             long started = System.currentTimeMillis();
+            log.info("开始调用 Cursor CLI bugId={} taskId={} 工作副本={}（代码改动在此目录实时发生）", bugId, task.getId(), workspace);
             String output = cursorCliExecutor.execute(task, bug);
             long durationMs = System.currentTimeMillis() - started;
             ExecutionReport report = parse(output);
@@ -112,6 +115,8 @@ public class AutoFixService {
             result.setCommitList(commitList);
             result.setTestPassed(passed);
             result.setMessage(passed ? "自动修复执行完成，测试通过" : "自动修复已执行，测试未通过或需人工复核");
+            log.info("一键修复执行完毕 bugId={} taskId={} 分支={} 耗时={}ms 测试通过={} 变更文件={}",
+                    bugId, task.getId(), task.getWorkBranch(), durationMs, passed, changedFiles);
         } catch (Exception e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             log.warn("自动修复失败，bugId={}, taskId={}, reason={}", bugId, task.getId(), message);

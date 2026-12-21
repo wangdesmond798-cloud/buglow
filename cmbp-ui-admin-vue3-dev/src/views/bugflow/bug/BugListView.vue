@@ -59,6 +59,19 @@
       <el-button :loading="syncing" @click="sync">手动同步禅道</el-button>
     </div>
 
+    <el-alert
+      v-if="autoFixingId !== null"
+      class="autofix-running"
+      type="info"
+      :closable="false"
+      show-icon
+    >
+      <template #title>一键修复执行中 · 已用时 {{ autoFixElapsed }} 秒</template>
+      <template #default>
+        缺陷 #{{ autoFixingId }} 正在本地工作副本中切换分支并由 Cursor 修改代码。请打开该项目配置的本地目录查看文件实时变化；执行完成后此处自动显示结果。
+      </template>
+    </el-alert>
+
     <el-table
       :data="bugs"
       v-loading="loading"
@@ -254,6 +267,8 @@ const current = ref<BugItem | null>(null)
 const bugTasks = ref<FixTask[]>([])
 const autoFixingId = ref<number | null>(null)
 const autoFixResult = ref<AutoFixResult | null>(null)
+const autoFixElapsed = ref(0)
+let autoFixTimer: ReturnType<typeof setInterval> | null = null
 
 const statuses = [
   { value: 'PENDING', label: '待处理' },
@@ -447,6 +462,11 @@ function apiError(e: unknown): string {
 async function autoFix(bug: BugItem) {
   if (autoFixingId.value !== null) return
   autoFixingId.value = bug.id
+  autoFixElapsed.value = 0
+  const startedAt = Date.now()
+  autoFixTimer = setInterval(() => {
+    autoFixElapsed.value = Math.floor((Date.now() - startedAt) / 1000)
+  }, 1000)
   try {
     const res = await autoFixBug(bug.id)
     autoFixResult.value = res.data
@@ -463,6 +483,10 @@ async function autoFix(bug: BugItem) {
   } catch (e: unknown) {
     ElMessage.error(apiError(e))
   } finally {
+    if (autoFixTimer !== null) {
+      clearInterval(autoFixTimer)
+      autoFixTimer = null
+    }
     autoFixingId.value = null
   }
 }
@@ -496,6 +520,9 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.autofix-running {
+  margin: 10px 0 14px;
+}
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(120px, 1fr)) auto;
