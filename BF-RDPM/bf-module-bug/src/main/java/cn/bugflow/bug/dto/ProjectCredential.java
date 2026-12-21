@@ -14,4 +14,6 @@ public class ProjectCredential {
     private String repo;
     /** 默认基准分支（项目级配置） */
     private String defaultBranch;
+    /** 本机 Git 工作副本绝对路径 */
+    private String localPath;
 }

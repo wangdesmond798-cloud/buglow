@@ -23,8 +23,24 @@ SET @sql = IF(@col_exists = 0,
   'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 3. 示例数据：可按实际情况修改（留空表示不配置）
--- UPDATE `project_module` SET `repo` = 'team/order-service', `default_branch` = 'main' WHERE `code` = 'ORDER';
+-- 3. project_module 增加 local_path（本机 Git 工作副本绝对路径）
+SET @col_exists = (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'project_module' AND COLUMN_NAME = 'local_path');
+SET @sql = IF(@col_exists = 0,
+  'ALTER TABLE `project_module` ADD COLUMN `local_path` VARCHAR(512) DEFAULT NULL COMMENT ''本机 Git 工作副本绝对路径'' AFTER `default_branch`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 4. 校验
-SELECT id, code, name, `repo`, `default_branch` FROM `project_module` ORDER BY id;
+-- 4. fix_task 增加 workspace（建任务时从项目配置带入）
+SET @col_exists = (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fix_task' AND COLUMN_NAME = 'workspace');
+SET @sql = IF(@col_exists = 0,
+  'ALTER TABLE `fix_task` ADD COLUMN `workspace` VARCHAR(512) DEFAULT NULL COMMENT ''本机 Git 工作副本绝对路径'' AFTER `repo`',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 5. 示例数据：可按实际情况修改（留空表示不配置）
+-- UPDATE `project_module` SET `repo` = 'https://github.com/wangdesmond798-cloud/buglow.git', `default_branch` = 'main', `local_path` = 'F:\\BUGFLOW' WHERE `code` = 'ORDER';
+
+-- 6. 校验
+SELECT id, code, name, `repo`, `default_branch`, `local_path` FROM `project_module` ORDER BY id;

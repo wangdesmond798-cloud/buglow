@@ -36,6 +36,8 @@ public class ProjectModule {
     private String repo;
     /** 默认基准分支，如 main/master；建任务时自动取此值 */
     private String defaultBranch;
+    /** 本机 Git 工作副本绝对路径，AI 执行器以此作为工作目录 */
+    private String localPath;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

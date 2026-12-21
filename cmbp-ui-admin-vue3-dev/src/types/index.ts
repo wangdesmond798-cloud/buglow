@@ -26,6 +26,8 @@ export interface ProjectModule {
   repo?: string
   /** 默认基准分支 */
   defaultBranch?: string
+  /** 本机 Git 工作副本绝对路径 */
+  localPath?: string
 }
 
 export interface ProjectCredential {
@@ -36,6 +38,16 @@ export interface ProjectCredential {
   configJson?: string
   repo?: string
   defaultBranch?: string
+  localPath?: string
+}
+
+/** 本地代码仓库连接测试结果 */
+export interface RepoTestResult {
+  connected: boolean
+  localPath?: string
+  branch?: string
+  remote?: string
+  message?: string
 }
 
 export interface ProjectMemberVO {
@@ -116,6 +128,7 @@ export interface FixTask {
   status: string
   assignee?: string
   repo?: string
+  workspace?: string
   baseBranch?: string
   workBranch?: string
   acceptance?: string

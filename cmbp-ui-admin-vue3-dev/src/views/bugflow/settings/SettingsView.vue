@@ -94,9 +94,22 @@
             <el-form-item label="默认基准分支">
               <el-input v-model="credential.defaultBranch" placeholder="如 main / master，留空默认 main" />
             </el-form-item>
+            <el-form-item label="本地工作副本">
+              <el-input v-model="credential.localPath" placeholder="如 F:\BUGFLOW 或 /home/me/bugflow" />
+            </el-form-item>
+            <el-form-item>
+              <el-button v-if="form.id" :loading="testingRepo" @click="testLocalRepo">测试连接</el-button>
+              <span v-if="repoTest.message" class="repo-test" :class="repoTest.connected ? 'ok' : 'bad'">
+                {{ repoTest.message }}
+                <template v-if="repoTest.connected">
+                  · 当前分支 {{ repoTest.branch || '-' }}
+                  <template v-if="repoTest.remote"> · {{ repoTest.remote }}</template>
+                </template>
+              </span>
+            </el-form-item>
           </el-form>
           <div class="form-hint">
-            此处是项目级配置。创建修复任务时后端自动按缺陷所属项目读取仓库与基准分支，无需在缺陷页重复填写；修改后仅影响之后新建的任务。
+            此处是项目级配置。创建修复任务时后端自动按缺陷所属项目读取仓库、基准分支与本机工作副本路径；AI 执行器启用后会以该目录作为工作目录。只保存配置不会自动拉取代码或修改代码。
           </div>
         </el-tab-pane>
         <el-tab-pane v-if="form.id" label="项目成员" name="members">
@@ -125,9 +138,9 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   getModulesForEdit, getSyncLogs, saveModule, getProjectCredentials,
-  getProjectMembers, saveProjectMembers, listCandidateUsers
+  getProjectMembers, saveProjectMembers, listCandidateUsers, testRepoConnection
 } from '../../../api'
-import type { ProjectCredential, ProjectMemberVO, ProjectModule, SyncLog, SysUser } from '../../../types'
+import type { ProjectCredential, ProjectMemberVO, ProjectModule, RepoTestResult, SyncLog, SysUser } from '../../../types'
 import { userState } from '../../../store/user'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
@@ -142,17 +155,19 @@ const moduleVisible = ref(false)
 const activeTab = ref('base')
 const enabled = ref(true)
 const saving = ref(false)
+const testingRepo = ref(false)
+const repoTest = reactive<RepoTestResult>({ connected: false })
 
 const emptyForm = (): ProjectModule => ({
   id: 0, code: '', name: '', description: '', deptId: undefined,
   zentaoProductId: 1, sourceType: 'product', owner: '', enabled: 1, issueUrl: '', issueAccount: '', configJson: '',
-  repo: '', defaultBranch: ''
+  repo: '', defaultBranch: '', localPath: ''
 })
 
 const form = reactive<ProjectModule>(emptyForm())
 const credential = reactive<ProjectCredential>({
   moduleId: 0, issueUrl: '', issueAccount: '', issuePassword: '', configJson: '',
-  repo: '', defaultBranch: ''
+  repo: '', defaultBranch: '', localPath: ''
 })
 
 const candidateOptions = computed(() => candidateUsers.value.map(user => ({
@@ -183,8 +198,10 @@ async function openModule(module?: ProjectModule) {
     issuePassword: '',
     configJson: module?.configJson || '',
     repo: module?.repo || '',
-    defaultBranch: module?.defaultBranch || ''
+    defaultBranch: module?.defaultBranch || '',
+    localPath: module?.localPath || ''
   })
+  Object.assign(repoTest, { connected: false, message: undefined, branch: undefined, remote: undefined, localPath: undefined })
   members.value = []
   transferValue.value = []
   if (module?.id) {
@@ -196,6 +213,33 @@ async function openModule(module?: ProjectModule) {
     transferValue.value = members.value.map(m => m.userId)
   }
   moduleVisible.value = true
+}
+
+async function testLocalRepo() {
+  if (!form.id) return
+  if (!credential.localPath || !credential.localPath.trim()) {
+    ElMessage.warning('请先填写本地工作副本路径')
+    return
+  }
+  testingRepo.value = true
+  try {
+    const res = await testRepoConnection(form.id, {
+      repo: credential.repo,
+      localPath: credential.localPath,
+      defaultBranch: credential.defaultBranch
+    })
+    Object.assign(repoTest, res.data || { connected: false })
+    if (res.data?.connected) {
+      ElMessage.success('本地仓库连接成功')
+    } else {
+      ElMessage.warning(res.data?.message || '本地仓库连接失败')
+    }
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : '连接失败'
+    Object.assign(repoTest, { connected: false, message })
+  } finally {
+    testingRepo.value = false
+  }
 }
 
 async function submitModule() {
@@ -213,7 +257,8 @@ async function submitModule() {
       issuePassword: credential.issuePassword,
       configJson: credential.configJson,
       repo: credential.repo,
-      defaultBranch: credential.defaultBranch
+      defaultBranch: credential.defaultBranch,
+      localPath: credential.localPath
     })
     if (form.id && saved.data?.id) {
       await saveProjectMembers(saved.data.id, transferValue.value)
@@ -244,4 +289,7 @@ onMounted(async () => {
 h3 { margin: 4px 0 14px; }
 .muted { color: #94a3b8; font-size: 12px; }
 .form-hint { color: #94a3b8; font-size: 12px; margin: 4px 0 10px; }
+.repo-test { margin-left: 12px; font-size: 12px; }
+.repo-test.ok { color: #16a34a; }
+.repo-test.bad { color: #dc2626; }
 </style>

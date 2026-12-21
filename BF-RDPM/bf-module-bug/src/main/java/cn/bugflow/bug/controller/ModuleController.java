@@ -17,6 +17,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/modules")
@@ -69,6 +70,13 @@ public class ModuleController {
     @GetMapping("/{id}/credentials")
     public R<ProjectCredential> credentials(@PathVariable Long id) {
         return R.ok(projectService.credential(id));
+    }
+
+    /** 测试项目配置的本地代码仓库是否可连接 */
+    @PostMapping("/{id}/repo/test")
+    public R<Map<String, Object>> testRepoConnection(@PathVariable Long id,
+                                                     @RequestBody(required = false) Map<String, Object> req) {
+        return R.ok(projectService.testRepoConnection(id, req));
     }
 
     @GetMapping("/{id}/members")

@@ -15,6 +15,8 @@ public class FixTask {
     private Long bugId;
     private String idempotencyKey;
     private String repo;
+    /** 本机 Git 工作副本绝对路径，创建任务时从项目配置带入 */
+    private String workspace;
     private String baseBranch;
     private String workBranch;
     private String status;

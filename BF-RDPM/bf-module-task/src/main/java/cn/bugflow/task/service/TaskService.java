@@ -65,11 +65,13 @@ public class TaskService {
         String repo = module == null ? null : module.getRepo();
         String baseBranch = module == null || module.getDefaultBranch() == null || module.getDefaultBranch().isBlank()
                 ? "main" : module.getDefaultBranch();
+        String workspace = module == null ? null : module.getLocalPath();
 
         FixTask task = new FixTask();
         task.setBugId(req.getBugId());
         task.setIdempotencyKey(req.getIdempotencyKey());
         task.setRepo(repo);
+        task.setWorkspace(workspace);
         task.setBaseBranch(baseBranch);
         task.setWorkBranch("fix/bug-" + req.getBugId() + "-" + System.currentTimeMillis());
         task.setStatus("CREATED");

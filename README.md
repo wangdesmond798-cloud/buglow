@@ -211,9 +211,29 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 
 ---
 
-## 七、上传 GitHub
+## 七、连接本地代码仓库
 
-仓库：`https://github.com/wangsmd798-ccloud/buglow.git`（私有），本地已 `git init` 并完成首次提交，远程 `origin` 已关联，主分支 `main`。
+在「系统配置 → 项目配置 → 代码仓库」页签中，每个项目可维护：
+
+- **仓库地址**：远程仓库 URL，例如 `https://github.com/wangdesmond798-cloud/buglow.git`；
+- **默认基准分支**：如 `main` / `master`，留空默认 `main`；
+- **本地工作副本**：本机已 clone 好的 Git 目录绝对路径，例如 `F:\BUGFLOW` 或 `/home/me/bugflow`。
+
+保存前可点 **测试连接**：后端会检查目录是否存在、是否为 Git 工作副本，并回显当前分支与 `origin` 地址。该检查只读取 Git 信息，不会拉取代码、切换分支或修改文件。
+
+创建修复任务时，后端会把项目的仓库地址、基准分支和本地工作副本路径写入任务。AI 执行器（`CURSOR_ENABLED=true` 时）优先使用任务携带的本地工作副本作为工作目录，未配置时回退到全局 `ai.cursor.workspace`。执行器默认关闭，保存配置不会触发代码修改。
+
+旧库需执行增量脚本：
+
+```bash
+mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_project_repo.sql
+```
+
+---
+
+## 八、上传 GitHub
+
+仓库：`https://github.com/wangdesmond798-cloud/buglow.git`（私有），本地已 `git init` 并完成首次提交，远程 `origin` 已关联，主分支 `main`。
 
 **推送命令**（在 `F:/BUGFLOW` 下执行）：
 
@@ -225,7 +245,7 @@ git push -u origin main
 GitHub 现已不允许账号密码推送，需使用 **Personal Access Token（PAT）** 作为密码：
 
 1. GitHub → 头像 → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token，勾选 `repo` 权限，生成后复制。
-2. 推送时用户名填 `wangsmd798-ccloud`，密码粘贴该 token。
+2. 推送时用户名填 `wangdesmond798-cloud`，密码粘贴该 token。
 3. 若想免去每次输入，开启 Git Credential Manager 缓存，或用 `git config --global credential.helper manager`。
 
 **已忽略**（见 `.gitignore`）：`target/`、`node_modules/`、`dist/`、`uploads/`（禅道截图，运行时数据）、`db/data/`、`*.log`、`.env.local`、IDE 配置等。

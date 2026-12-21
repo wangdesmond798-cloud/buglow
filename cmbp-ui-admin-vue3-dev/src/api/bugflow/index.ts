@@ -1,4 +1,4 @@
-import type { BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RequirementItem, SyncLog, SysUser } from '../../types'
+import type { BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, SyncLog, SysUser } from '../../types'
 import http from '../http'
 import { pageUsers } from '../system'
 import * as mock from './mock'
@@ -111,6 +111,24 @@ export function saveModule(module: ProjectModule): Promise<R<ProjectModule>> {
 /** 编辑项目时读取凭证（含解密后的密码） */
 export function getProjectCredentials(id: number): Promise<R<ProjectCredential>> {
   return USE_MOCK ? mock.getProjectCredentials(id) : http.get(`/modules/${id}/credentials`)
+}
+
+/** 测试项目配置的本地 Git 工作副本是否可连接 */
+export function testRepoConnection(id: number, req: { repo?: string; localPath?: string; defaultBranch?: string }): Promise<R<RepoTestResult>> {
+  if (USE_MOCK) {
+    return Promise.resolve({
+      code: 0,
+      message: 'ok',
+      data: {
+        connected: true,
+        localPath: req.localPath || '',
+        branch: req.defaultBranch || 'main',
+        remote: req.repo || '',
+        message: 'Mock 模式：连接成功'
+      }
+    })
+  }
+  return http.post(`/modules/${id}/repo/test`, req)
 }
 
 export function getProjectMembers(id: number): Promise<R<ProjectMemberVO[]>> {

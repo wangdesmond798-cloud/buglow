@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Cursor 无头执行器骨架。
- * 默认关闭（CURSOR_ENABLED=false），不会修改任何代码。启用前需配置本机 Cursor CLI 与工作副本路径。
+ * 默认关闭（CURSOR_ENABLED=false），不会修改任何代码。启用后优先使用任务携带的项目本地工作副本路径，未配置时回退全局 ai.cursor.workspace。
  */
 @Slf4j
 @Component
@@ -36,18 +36,22 @@ public class CursorCliExecutor {
         if (!enabled) {
             return "AI 执行器未启用（CURSOR_ENABLED=false），未执行真实代码修改";
         }
-        if (workspace == null || workspace.isBlank()) {
-            throw new BizException("请先配置 ai.cursor.workspace（代码工作副本绝对路径）");
-        }
         String prompt = String.format(
                 "修复缺陷 #%d（%s）。复现步骤：%s。验收标准：%s。请在隔离分支 %s 上修改代码并运行项目测试，输出变更文件与测试结果。",
                 bug.getId(), bug.getTitle(), bug.getSteps(), task.getAcceptance(), task.getWorkBranch());
-        return run(prompt);
+        String targetWorkspace = task.getWorkspace() == null || task.getWorkspace().isBlank()
+                ? workspace : task.getWorkspace();
+        return run(prompt, targetWorkspace);
     }
 
-    public String run(String prompt) {
+    public String run(String prompt, String workspaceOverride) {
         if (!enabled) {
             return "AI 执行器未启用";
+        }
+        String effectiveWorkspace = workspaceOverride == null || workspaceOverride.isBlank()
+                ? workspace : workspaceOverride;
+        if (effectiveWorkspace == null || effectiveWorkspace.isBlank()) {
+            throw new BizException("请先配置项目本地工作副本路径，或配置 ai.cursor.workspace");
         }
         Path promptFile;
         try {
@@ -57,7 +61,7 @@ public class CursorCliExecutor {
             throw new BizException("写入提示词临时文件失败: " + e.getMessage());
         }
         ProcessBuilder pb = new ProcessBuilder(command, "-p", "--force", "--output-format", "json", prompt)
-                .directory(Path.of(workspace).toFile())
+                .directory(Path.of(effectiveWorkspace).toFile())
                 .redirectErrorStream(true);
         try {
             Process process = pb.start();

@@ -18,11 +18,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -129,7 +137,87 @@ public class ProjectService {
         credential.setConfigJson(module.getConfigJson());
         credential.setRepo(module.getRepo());
         credential.setDefaultBranch(module.getDefaultBranch());
+        credential.setLocalPath(module.getLocalPath());
         return credential;
+    }
+
+    /** 测试项目配置的本地 Git 工作副本是否可连接，不修改任何代码 */
+    public Map<String, Object> testRepoConnection(Long moduleId, Map<String, Object> req) {
+        assertCanManage(moduleId);
+        Map<String, Object> result = new HashMap<>();
+        result.put("connected", false);
+        String localPath = req == null ? null : asText(req.get("localPath"));
+        if (!StringUtils.hasText(localPath)) {
+            result.put("message", "未配置本地工作副本路径");
+            return result;
+        }
+        Path path;
+        try {
+            path = Path.of(localPath).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            result.put("message", "本地路径格式不正确：" + e.getMessage());
+            return result;
+        }
+        result.put("localPath", path.toString());
+        if (!Files.exists(path)) {
+            result.put("message", "目录不存在：" + path);
+            return result;
+        }
+        if (!Files.isDirectory(path)) {
+            result.put("message", "该路径不是目录：" + path);
+            return result;
+        }
+        try {
+            String inside = runGit(path, "rev-parse", "--is-inside-work-tree");
+            if (!"true".equalsIgnoreCase(inside.trim())) {
+                result.put("message", "该目录不是 Git 工作副本");
+                return result;
+            }
+            String branch = runGit(path, "branch", "--show-current");
+            String remote = "";
+            try {
+                remote = runGit(path, "remote", "get-url", "origin");
+            } catch (BizException ignored) {
+                // 没有 origin 不影响本地连接，仅提示为空
+            }
+            result.put("connected", true);
+            result.put("branch", branch.trim());
+            result.put("remote", remote.trim());
+            result.put("message", "连接成功");
+        } catch (BizException e) {
+            result.put("message", e.getMessage());
+        }
+        return result;
+    }
+
+    private String runGit(Path dir, String... args) {
+        List<String> command = new ArrayList<>();
+        command.add("git");
+        command.addAll(Arrays.asList(args));
+        try {
+            Process process = new ProcessBuilder(command)
+                    .directory(dir.toFile())
+                    .redirectErrorStream(true)
+                    .start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new BizException("Git 检测超时");
+            }
+            if (process.exitValue() != 0) {
+                throw new BizException("Git 检测失败：" + output);
+            }
+            return output;
+        } catch (IOException e) {
+            throw new BizException("无法执行 Git，请确认本机已安装 Git 并加入 PATH");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException("Git 检测被中断");
+        }
+    }
+
+    private String asText(Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 
     public List<ProjectMemberVO> members(Long moduleId) {
