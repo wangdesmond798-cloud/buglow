@@ -16,6 +16,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(BizException.class)
     public R<Void> handleBiz(BizException e) {
+        log.warn("业务异常 code={} msg={}", e.getCode(), e.getMessage());
         return R.fail(e.getCode(), e.getMessage());
     }
 

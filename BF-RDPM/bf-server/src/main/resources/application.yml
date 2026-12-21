@@ -31,3 +31,10 @@ ai:
     enabled: ${CURSOR_ENABLED:false}
     command: ${CURSOR_COMMAND:agent}
     timeout-seconds: ${CURSOR_TIMEOUT:600}
+
+# 日志：显式打开业务包 INFO，保证一键修复的阶段日志可见
+logging:
+  level:
+    cn.bugflow: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%logger{36}] - %msg%n"

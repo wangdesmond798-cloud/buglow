@@ -39,22 +39,28 @@ public class AutoFixService {
     private final ObjectMapper objectMapper;
 
     public AutoFixResult autoFix(Long bugId, List<String> acceptance) {
+        log.info("收到一键修复请求 bugId={}", bugId);
         Bug bug = bugMapper.selectById(bugId);
         if (bug == null) {
+            log.warn("一键修复中止：缺陷不存在 bugId={}", bugId);
             throw new BizException(404, "缺陷不存在");
         }
         ProjectModule module = moduleMapper.selectById(bug.getModuleId());
         if (module == null) {
+            log.warn("一键修复中止：缺陷未关联项目 bugId={}", bugId);
             throw new BizException(400, "缺陷未关联项目，请先维护项目配置");
         }
         if (!StringUtils.hasText(module.getLocalPath())) {
+            log.warn("一键修复中止：项目未配置本地工作副本 bugId={} moduleId={}", bugId, module.getId());
             throw new BizException(400, "项目未配置本地工作副本路径，请先在项目配置中维护");
         }
         if (!cursorCliExecutor.isEnabled()) {
+            log.warn("一键修复中止：AI 执行器未启用（CURSOR_ENABLED=false）bugId={}", bugId);
             throw new BizException(400, "AI 执行器未启用，请设置环境变量 CURSOR_ENABLED=true 并重启后端");
         }
         Path workspace = Path.of(module.getLocalPath()).toAbsolutePath().normalize();
         if (!Files.isDirectory(workspace)) {
+            log.warn("一键修复中止：本地工作副本目录不存在 bugId={} 目录={}", bugId, workspace);
             throw new BizException(400, "本地工作副本目录不存在：" + workspace);
         }
         String baseBranch = StringUtils.hasText(module.getDefaultBranch())
