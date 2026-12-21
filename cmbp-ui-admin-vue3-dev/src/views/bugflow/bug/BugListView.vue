@@ -186,13 +186,14 @@
         <el-alert
           v-if="autoFixResult && current && autoFixResult.task.bugId === current.id"
           :title="autoFixResult.message"
-          :type="autoFixResult.testPassed ? 'success' : 'warning'"
+          :type="(autoFixResult.execSucceeded || autoFixResult.testPassed) ? 'success' : 'warning'"
           :closable="false"
           show-icon
         >
           <template #default>
             <div>任务 #{{ autoFixResult.task.id }} · 分支 {{ autoFixResult.branch || autoFixResult.task.workBranch }}</div>
             <div v-if="autoFixResult.changedFiles">变更文件：{{ autoFixResult.changedFiles }}</div>
+            <div v-if="autoFixResult.result?.testSummary">修复说明：{{ autoFixResult.result.testSummary }}</div>
             <div v-if="autoFixResult.result?.errorMessage">原因：{{ autoFixResult.result.errorMessage }}</div>
           </template>
         </el-alert>
@@ -470,7 +471,7 @@ async function autoFix(bug: BugItem) {
   try {
     const res = await autoFixBug(bug.id)
     autoFixResult.value = res.data
-    if (res.data?.testPassed) {
+    if (res.data?.execSucceeded || res.data?.testPassed) {
       ElMessage.success(`自动修复完成：${res.data.message}`)
     } else {
       ElMessage.warning(res.data?.message || '自动修复已执行，需人工复核')

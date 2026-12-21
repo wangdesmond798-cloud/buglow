@@ -21,4 +21,6 @@ public class AutoFixResult {
     private String commitList;
     /** 测试是否通过 */
     private Boolean testPassed;
+    /** AI 是否执行成功（代码已修改，待人工复核测试） */
+    private Boolean execSucceeded;
 }

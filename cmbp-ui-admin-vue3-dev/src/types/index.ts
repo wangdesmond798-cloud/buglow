@@ -158,6 +158,8 @@ export interface AutoFixResult {
   changedFiles?: string
   commitList?: string
   testPassed?: boolean
+  /** AI 是否执行成功（代码已修改，待人工复核测试） */
+  execSucceeded?: boolean
 }
 
 export interface SyncLog {

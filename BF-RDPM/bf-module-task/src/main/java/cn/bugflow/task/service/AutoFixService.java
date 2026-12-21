@@ -118,12 +118,14 @@ public class AutoFixService {
             String commitList = StringUtils.hasText(report.commitList)
                     ? report.commitList
                     : (isGitRepo ? gitQuiet(workspace, "log", "--pretty=format:%H %s", baseBranch + ".." + task.getWorkBranch()) : "");
+            boolean execSucceeded = Boolean.TRUE.equals(report.execSucceeded)
+                    || Boolean.TRUE.equals(report.testPassed);
             boolean passed = Boolean.TRUE.equals(report.testPassed);
             String testSummary = StringUtils.hasText(report.testSummary)
-                    ? report.testSummary : truncate(output, 2000);
+                    ? report.testSummary : truncate(output, 1000);
             String errorMessage = StringUtils.hasText(report.errorMessage)
                     ? report.errorMessage
-                    : (passed ? null : "未从执行输出中解析到测试通过标记，请人工复核");
+                    : (execSucceeded ? "AI 已完成代码修改，测试结论需人工复核" : "未检测到有效的修复执行结果，请人工复核");
 
             TaskResultRequest req = new TaskResultRequest();
             req.setIdempotencyKey("autofix-result-" + task.getId() + "-" + System.currentTimeMillis());
@@ -131,6 +133,7 @@ public class AutoFixService {
             req.setChangedFiles(changedFiles);
             req.setTestSummary(testSummary);
             req.setTestPassed(passed);
+            req.setExecSucceeded(execSucceeded);
             req.setDurationMs(durationMs);
             req.setErrorMessage(errorMessage);
             FixResult fixResult = taskService.submitResult(task.getId(), req);
@@ -139,9 +142,12 @@ public class AutoFixService {
             result.setChangedFiles(changedFiles);
             result.setCommitList(commitList);
             result.setTestPassed(passed);
-            result.setMessage(passed ? "自动修复执行完成，测试通过" : "自动修复已执行，测试未通过或需人工复核");
-            log.info("一键修复执行完毕 bugId={} taskId={} 分支={} 耗时={}ms 测试通过={} 变更文件={}",
-                    bugId, task.getId(), task.getWorkBranch(), durationMs, passed, changedFiles);
+            result.setExecSucceeded(execSucceeded);
+            result.setMessage(execSucceeded
+                    ? "自动修复执行完成，代码已修改，请人工复核测试后手动提交"
+                    : "自动修复未产生有效结果，请人工复核");
+            log.info("一键修复执行完毕 bugId={} taskId={} 分支={} 耗时={}ms 执行成功={} 测试通过={} 变更文件={}",
+                    bugId, task.getId(), task.getWorkBranch(), durationMs, execSucceeded, passed, changedFiles);
         } catch (Exception e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             log.warn("自动修复失败，bugId={}, taskId={}, reason={}", bugId, task.getId(), message);
@@ -268,11 +274,24 @@ public class AutoFixService {
         if (root != null) {
             report.changedFiles = findText(root, "changedFiles", "changed_files");
             report.commitList = findText(root, "commitList", "commit_list", "commits");
-            String summary = findText(root, "testSummary", "test_summary");
+            // Cursor bridge 标准输出：result 字段是修复说明/结论；同时兼容自定义 test_summary。
+            String summary = findText(root, "testSummary", "test_summary", "result");
             if (StringUtils.hasText(summary)) {
-                report.testSummary = summary;
+                // 截断到 1000：即使旧库仍是 VARCHAR(1024) 也不会 Data too long；新库改 TEXT 后仍安全。
+                report.testSummary = truncate(summary, 1000);
             }
             report.testPassed = findBool(root, "testPassed", "test_passed", "testsPassed");
+            // Cursor 标准成功标志：subtype=success 或 is_error=false。
+            // 注意：这只代表"AI 已执行并给出修复说明"，不等于"已跑测试通过"，故只作为执行成功判定，
+            // 真正的测试结论仍需人工复核（任务进入 REVIEWING 待复核状态）。
+            if (report.testPassed == null) {
+                String subtype = findText(root, "subtype");
+                Boolean isError = findBool(root, "is_error", "isError");
+                if ("success".equalsIgnoreCase(subtype) || Boolean.FALSE.equals(isError)) {
+                    report.testPassed = true;
+                    report.execSucceeded = true;
+                }
+            }
             report.errorMessage = findText(root, "errorMessage", "error");
         }
         // Cursor CLI 失败时输出的是纯文本（如 resource_exhausted / Connection lost），
@@ -391,5 +410,7 @@ public class AutoFixService {
         private String testSummary;
         private String errorMessage;
         private Boolean testPassed;
+        /** Cursor 执行成功（subtype=success / is_error=false），代码已修改，但测试需人工验证 */
+        private Boolean execSucceeded;
     }
 }

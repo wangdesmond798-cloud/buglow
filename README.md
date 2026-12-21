@@ -267,10 +267,13 @@ bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCAL
 
 **Cursor 临时错误**：若日志出现 `Connection lost` 后 `resource_exhausted`，这是 Cursor 服务端临时限流或连接中断，不是额度真的用完（可用 `python <bridge脚本> --check` 确认账号仍登录）。此时链路会判定失败，但不会改动代码、也不会提交推送；失败后若工作副本无改动会自动切回进入前的分支，有改动则保留工作分支供人工处理。稍后重试即可。结果里的错误原因已能识别这类错误并显示可读提示。
 
-旧库需执行增量脚本：
+**"改成功了却显示失败"**：Cursor 标准输出是 `{"subtype":"success","is_error":false,"result":"..."}`，其中 `result` 是完整修复说明。链路现已识别该成功标志：只要 Cursor 执行成功（代码已修改），任务即进入 **REVIEWING 待复核**，不再因"没跑测试/没找到 testPassed 字段"误判失败。测试结论由你人工验证后复核决定。修复说明取自 `result` 字段并截断到 1000 字，`test_summary` 列已扩容为 `TEXT`。
+
+旧库需执行增量脚本（两个都要执行）：
 
 ```bash
 mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_project_repo.sql
+mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_fix_result_text.sql
 ```
 
 ---

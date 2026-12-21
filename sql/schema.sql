@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS `fix_result` (
   `idempotency_key` VARCHAR(128) NOT NULL                COMMENT '回传幂等键（唯一）',
   `commit_list`     TEXT             DEFAULT NULL        COMMENT '提交列表（JSON 文本）',
   `changed_files`   TEXT             DEFAULT NULL        COMMENT '变更文件列表（JSON 文本）',
-  `test_summary`    VARCHAR(1024)    DEFAULT NULL        COMMENT '测试结论摘要',
+  `test_summary`    TEXT             DEFAULT NULL        COMMENT '测试结论摘要（AI 修复说明可能较长）',
   `test_passed`     TINYINT(1)       DEFAULT NULL        COMMENT '测试是否通过：1通过 0未通过 NULL未测',
   `duration_ms`     BIGINT           DEFAULT NULL        COMMENT '执行耗时（毫秒）',
   `error_message`   TEXT             DEFAULT NULL        COMMENT '失败信息',

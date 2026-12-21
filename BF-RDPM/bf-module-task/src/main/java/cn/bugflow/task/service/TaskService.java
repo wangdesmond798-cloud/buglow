@@ -159,12 +159,15 @@ public class TaskService {
         result.setErrorMessage(req.getErrorMessage());
         resultMapper.insert(result);
 
-        boolean passed = Boolean.TRUE.equals(req.getTestPassed());
-        task.setStatus(passed ? "REVIEWING" : "FAILED");
+        // AI 执行成功（代码已修改）即进入待复核；只有明确失败才置 FAILED。
+        // 测试是否真正通过由人工复核决定，不因 Cursor 未跑测试而误判为失败。
+        boolean succeeded = Boolean.TRUE.equals(req.getExecSucceeded())
+                || Boolean.TRUE.equals(req.getTestPassed());
+        task.setStatus(succeeded ? "REVIEWING" : "FAILED");
         taskMapper.updateById(task);
         Bug bug = bugMapper.selectById(task.getBugId());
         if (bug != null) {
-            bug.setFixStatus(passed ? "REVIEWING" : "FAILED");
+            bug.setFixStatus(succeeded ? "REVIEWING" : "FAILED");
             bugMapper.updateById(bug);
         }
         auditService.record("executor", "TASK_RESULT", "FIX_TASK", taskId, req.getTestSummary());
