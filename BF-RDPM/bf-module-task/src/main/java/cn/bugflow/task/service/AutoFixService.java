@@ -78,6 +78,12 @@ public class AutoFixService {
         result.setTask(task);
         result.setWorkspace(workspace.toString());
         result.setBranch(task.getWorkBranch());
+        String originalBranch = null;
+        try {
+            originalBranch = git(workspace, "branch", "--show-current");
+        } catch (Exception ignored) {
+            // 读取当前分支失败不影响主流程
+        }
 
         try {
             log.info("一键修复开始 bugId={} taskId={} 工作副本={} 基准分支={}", bugId, task.getId(), workspace, baseBranch);
@@ -126,6 +132,22 @@ public class AutoFixService {
         } catch (Exception e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             log.warn("自动修复失败，bugId={}, taskId={}, reason={}", bugId, task.getId(), message);
+            // 失败后若工作区无改动，自动切回进入前的分支，避免停在 fix 分支；有改动则保留供人工处理。
+            if (StringUtils.hasText(originalBranch) && !task.getWorkBranch().equals(originalBranch)) {
+                try {
+                    String dirty = git(workspace, "status", "--porcelain");
+                    if (!StringUtils.hasText(dirty)) {
+                        git(workspace, "checkout", originalBranch);
+                        log.info("失败后已切回原分支 bugId={} taskId={} 分支={}", bugId, task.getId(), originalBranch);
+                    } else {
+                        log.warn("失败后保留工作分支（工作区有改动）bugId={} taskId={} 分支={}",
+                                bugId, task.getId(), task.getWorkBranch());
+                    }
+                } catch (Exception checkoutError) {
+                    log.warn("失败后切回分支未成功 bugId={} taskId={} reason={}",
+                            bugId, task.getId(), checkoutError.getMessage());
+                }
+            }
             try {
                 TaskResultRequest failed = new TaskResultRequest();
                 failed.setIdempotencyKey("autofix-result-failed-" + task.getId() + "-" + System.currentTimeMillis());
@@ -225,7 +247,33 @@ public class AutoFixService {
             report.testPassed = findBool(root, "testPassed", "test_passed", "testsPassed");
             report.errorMessage = findText(root, "errorMessage", "error");
         }
+        // Cursor CLI 失败时输出的是纯文本（如 resource_exhausted / Connection lost），
+        // 没有 JSON 字段可解析。这里识别常见错误，把真实原因带给用户，避免只显示"未解析到测试通过标记"。
+        if (!StringUtils.hasText(report.errorMessage)) {
+            String detected = detectCliError(output);
+            if (detected != null) {
+                report.errorMessage = detected;
+            }
+        }
         return report;
+    }
+
+    /** 从 Cursor CLI 文本输出中识别已知错误，返回可读原因；无匹配返回 null。 */
+    private String detectCliError(String output) {
+        String lower = output.toLowerCase();
+        if (lower.contains("resource_exhausted")) {
+            return "Cursor 额度不足或服务端限流（resource_exhausted）：请检查 Cursor 账号订阅额度，稍后重试";
+        }
+        if (lower.contains("connection lost") || lower.contains("retriableerror") || lower.contains("reconnecting")) {
+            return "Cursor 服务连接中断（网络或服务临时不可用），请稍后重试";
+        }
+        if (lower.contains("authentication failed") || lower.contains("invalid or expired")) {
+            return "Cursor 登录态失效：请在 Cursor IDE 重新登录后再试";
+        }
+        if (lower.contains("workspace trust")) {
+            return "Cursor 工作区信任校验失败，请确认本地工作副本为可信目录";
+        }
+        return null;
     }
 
     private String findText(JsonNode node, String... names) {

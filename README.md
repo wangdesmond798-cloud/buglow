@@ -264,6 +264,8 @@ bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCAL
 
 注意：IDEA 控制台里 MyBatis 的 `SELECT ...` 是 SQL 打印（`StdOutImpl`），不是一键修复的业务日志；业务日志带 `[cn.bugflow.task...]` 前缀，按上面的关键词搜索即可。
 
+**Cursor 临时错误**：若日志出现 `Connection lost` 后 `resource_exhausted`，这是 Cursor 服务端临时限流或连接中断，不是额度真的用完（可用 `python <bridge脚本> --check` 确认账号仍登录）。此时链路会判定失败，但不会改动代码、也不会提交推送；失败后若工作副本无改动会自动切回进入前的分支，有改动则保留工作分支供人工处理。稍后重试即可。结果里的错误原因已能识别这类错误并显示可读提示。
+
 旧库需执行增量脚本：
 
 ```bash
