@@ -118,12 +118,19 @@ public class BugService {
                         Bug::getChangedDate, q.getChangedDateTo() != null && !q.getChangedDateTo().isBlank()
                                 ? LocalDate.parse(q.getChangedDateTo()).atTime(LocalTime.MAX) : null)
                 .and(q.getKeyword() != null && !q.getKeyword().isBlank(),
-                        w -> w.like(Bug::getTitle, q.getKeyword())
-                                .or().like(Bug::getSteps, q.getKeyword())
-                                .or().like(Bug::getAssignee, q.getKeyword())
-                                .or().like(Bug::getSeverity, q.getKeyword())
-                                .or().like(Bug::getPriority, q.getKeyword())
-                                .or().like(Bug::getFixStatus, q.getKeyword()))
+                        w -> {
+                            w.like(Bug::getTitle, q.getKeyword())
+                                    .or().like(Bug::getSteps, q.getKeyword())
+                                    .or().like(Bug::getAssignee, q.getKeyword())
+                                    .or().like(Bug::getSeverity, q.getKeyword())
+                                    .or().like(Bug::getPriority, q.getKeyword())
+                                    .or().like(Bug::getFixStatus, q.getKeyword());
+                            // 支持按禅道 bugId（列表编号）精确搜索
+                            Long sourceBugId = parseLong(q.getKeyword());
+                            if (sourceBugId != null) {
+                                w.or().eq(Bug::getSourceBugId, sourceBugId);
+                            }
+                        })
                 .orderByDesc(Bug::getChangedDate);
     }
 
@@ -145,6 +152,22 @@ public class BugService {
         moduleAccess.assertAccess(bug.getModuleId());
         bug.setFixStatus("IGNORED");
         bugMapper.updateById(bug);
+    }
+
+    /** 关键字为纯数字时解析为禅道 bugId，否则返回 null */
+    private static Long parseLong(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || !trimmed.chars().allMatch(Character::isDigit)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(trimmed);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private void fillModuleName(List<Bug> bugs) {

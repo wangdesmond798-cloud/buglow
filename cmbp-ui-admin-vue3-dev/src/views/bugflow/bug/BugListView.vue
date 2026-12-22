@@ -82,7 +82,12 @@
     >
       <el-table-column v-if="settings.showIndex" type="index" label="#" width="60" />
       <template v-for="column in columns" :key="column.key">
-        <el-table-column v-if="column.key === 'title'" :label="column.label" :min-width="column.minWidth">
+        <el-table-column v-if="column.key === 'id'" :label="column.label" :width="column.width">
+          <template #default="{ row }">
+            {{ (row as BugItem).sourceBugId ?? (row as BugItem).id }}
+          </template>
+        </el-table-column>
+        <el-table-column v-else-if="column.key === 'title'" :label="column.label" :min-width="column.minWidth">
           <template #default="{ row }">
             <el-link type="primary" @click="openDetail(row as BugItem)">{{ row.title }}</el-link>
           </template>
@@ -154,8 +159,7 @@
     <el-drawer v-model="detailVisible" :title="current?.title || '缺陷详情'" size="520px">
       <template v-if="current">
         <el-descriptions :column="2" border size="small">
-          <el-descriptions-item label="编号">{{ current.id }}</el-descriptions-item>
-          <el-descriptions-item label="禅道 ID">{{ current.sourceBugId || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="编号">{{ current.sourceBugId ?? current.id }}</el-descriptions-item>
           <el-descriptions-item label="项目模块">{{ current.moduleName }}</el-descriptions-item>
           <el-descriptions-item label="禅道状态">{{ current.sourceStatusName || sourceStatusLabel(current.sourceStatus) || '-' }}</el-descriptions-item>
           <el-descriptions-item label="解决状态">

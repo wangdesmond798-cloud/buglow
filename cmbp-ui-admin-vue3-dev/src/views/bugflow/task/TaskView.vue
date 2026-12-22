@@ -32,9 +32,14 @@
     >
       <el-table-column v-if="settings.showIndex" type="index" label="#" width="60" />
       <template v-for="column in columns" :key="column.key">
-        <el-table-column v-if="column.key === 'status'" :label="column.label" :width="column.width">
+        <el-table-column v-if="column.key === 'bugId'" :label="column.label" :width="column.width">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag>
+            {{ (row as FixTask).sourceBugId ?? (row as FixTask).bugId }}
+          </template>
+        </el-table-column>
+        <el-table-column v-else-if="column.key === 'status'" :label="column.label" :width="column.width">
+          <template #default="{ row }">
+            <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column
@@ -79,8 +84,8 @@
       <template v-if="detail">
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="任务 ID">{{ detail.task.id }}</el-descriptions-item>
-          <el-descriptions-item label="缺陷 ID">{{ detail.task.bugId }}</el-descriptions-item>
-          <el-descriptions-item label="状态">{{ detail.task.status }}</el-descriptions-item>
+          <el-descriptions-item label="缺陷 ID">{{ detail.task.sourceBugId ?? detail.task.bugId }}</el-descriptions-item>
+          <el-descriptions-item label="状态">{{ statusLabel(detail.task.status) }}</el-descriptions-item>
           <el-descriptions-item label="执行人">{{ detail.task.assignee }}</el-descriptions-item>
           <el-descriptions-item label="基准分支" :span="2">{{ detail.task.baseBranch }}</el-descriptions-item>
           <el-descriptions-item label="工作分支" :span="2">{{ detail.task.workBranch }}</el-descriptions-item>
@@ -144,10 +149,14 @@ import { ElMessage } from 'element-plus'
 import { getTasks, getTask, claimNext, submitResult as apiSubmitResult, reviewTask } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
-import { buildFilterParams } from '../../../config/listFilters'
+import { buildFilterParams, TASK_STATUS_OPTIONS } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import type { FixResult, FixTask } from '../../../types'
 import { formatDateTime } from '../../../utils'
+
+const statusLabels: Record<string, string> = Object.fromEntries(
+  TASK_STATUS_OPTIONS.map(s => [s.value, s.label])
+)
 
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('tasks')
 
@@ -177,6 +186,10 @@ function statusType(s: string): 'info' | 'primary' | 'success' | 'warning' | 'da
     REVIEWING: 'warning', FIXED: 'success', FAILED: 'danger', PENDING: 'info'
   }
   return map[s] || 'info'
+}
+
+function statusLabel(s: string) {
+  return statusLabels[s] || s || '-'
 }
 
 function onFuzzySearch(keyword: string) {

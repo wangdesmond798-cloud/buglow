@@ -23,8 +23,8 @@ const requirements: RequirementItem[] = [
 ]
 
 const tasks: FixTask[] = [
-  { id: 201, bugId: 102, status: 'FIXING', assignee: 'cursor-executor', repo: 'team/order-service', baseBranch: 'main', workBranch: 'fix/bug-102-1766000000000', acceptance: '分页后保留筛选条件; 补充单元测试', timeoutAt: '2026-12-18 12:00:00', createdAt: '2026-12-18 10:00:00' },
-  { id: 202, bugId: 103, status: 'REVIEWING', assignee: 'cursor-executor', repo: 'team/pay-service', baseBranch: 'main', workBranch: 'fix/bug-103-1766000001000', acceptance: '回调幂等; 补充并发测试', timeoutAt: '2026-12-18 12:10:00', createdAt: '2026-12-18 10:10:00' }
+  { id: 201, bugId: 102, sourceBugId: 1202, status: 'FIXING', assignee: 'cursor-executor', repo: 'team/order-service', baseBranch: 'main', workBranch: 'fix/bug-1202-1766000000000', acceptance: '分页后保留筛选条件; 补充单元测试', timeoutAt: '2026-12-18 12:00:00', createdAt: '2026-12-18 10:00:00' },
+  { id: 202, bugId: 103, sourceBugId: 1301, status: 'REVIEWING', assignee: 'cursor-executor', repo: 'team/pay-service', baseBranch: 'main', workBranch: 'fix/bug-1301-1766000001000', acceptance: '回调幂等; 补充并发测试', timeoutAt: '2026-12-18 12:10:00', createdAt: '2026-12-18 10:10:00' }
 ]
 
 const results: FixResult[] = [
@@ -141,13 +141,15 @@ export function createTask(req: { bugId: number; idempotencyKey: string; accepta
   // 与后端一致：仓库从缺陷所属项目配置读取，不接收前端传值
   const bug = bugs.find(b => b.id === req.bugId)
   const module = modules.find(m => m.id === bug?.moduleId)
+  const branchBugId = bug?.sourceBugId ?? req.bugId
   const task: FixTask = {
     id: 200 + tasks.length + 1,
     bugId: req.bugId,
+    sourceBugId: bug?.sourceBugId,
     status: 'CREATED',
     repo: module?.repo,
     baseBranch: module?.defaultBranch || 'main',
-    workBranch: 'fix/bug-' + req.bugId + '-mock',
+    workBranch: 'fix/bug-' + branchBugId + '-mock',
     acceptance: (req.acceptance || []).join('; '),
     createdAt: new Date().toISOString()
   }

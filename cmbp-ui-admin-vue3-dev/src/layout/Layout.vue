@@ -20,12 +20,6 @@
       <el-header class="app-header">
         <strong>{{ route.meta.title || 'BugFlow' }}</strong>
         <div class="header-right">
-          <el-button link size="small" :title="modeToggleTitle" @click="toggleLightDark">
-            <el-icon><component :is="isDarkMode ? Sunny : Moon" /></el-icon>
-          </el-button>
-          <el-button link size="small" title="页面样式" @click="themeDrawerOpen = true">
-            <el-icon><Brush /></el-icon>
-          </el-button>
           <el-badge :value="unreadCount" :hidden="!unreadCount" class="notify-badge">
             <el-button link size="small" title="消息提醒" @click="router.push('/system/notify')">
               <el-icon><Bell /></el-icon>
@@ -39,9 +33,7 @@
             </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item disabled>{{ userState.user?.role === 'admin' ? '管理员' : '用户' }}</el-dropdown-item>
-                <el-dropdown-item command="theme">界面设计</el-dropdown-item>
-                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -52,20 +44,17 @@
       </el-main>
     </el-container>
   </el-container>
-
-  <ThemeQuickDrawer v-model="themeDrawerOpen" />
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Bell, Brush, Moon, Sunny, User } from '@element-plus/icons-vue'
+import { Bell, User } from '@element-plus/icons-vue'
 import { logout, unreadNotifyCount } from '../api'
 import MenuTree from '../components/MenuTree.vue'
-import ThemeQuickDrawer from '../components/ThemeQuickDrawer.vue'
 import { clearMenus, loadMenus, menuState } from '../store/menu'
-import { themeState, toggleLightDark } from '../store/theme'
+import { themeState } from '../store/theme'
 import { clearAuth, getToken, userState } from '../store/user'
 import type { SysMenu } from '../types'
 
@@ -74,14 +63,7 @@ const router = useRouter()
 const useMock = import.meta.env.VITE_USE_MOCK === 'true'
 const displayName = computed(() => userState.user?.nickname || userState.user?.username || '未登录')
 const unreadCount = ref(0)
-const themeDrawerOpen = ref(false)
 const asideWidth = computed(() => `${themeState.sidebarWidth || 220}px`)
-const isDarkMode = computed(() => {
-  if (themeState.mode === 'dark') return true
-  if (themeState.mode === 'light') return false
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
-})
-const modeToggleTitle = computed(() => (isDarkMode.value ? '切换到浅色' : '切换到深色'))
 let unreadTimer: number | undefined
 
 const settingsMenu: SysMenu = {
@@ -164,10 +146,6 @@ onUnmounted(() => {
 })
 
 async function onCommand(command: string) {
-  if (command === 'theme') {
-    themeDrawerOpen.value = true
-    return
-  }
   if (command !== 'logout') return
   try {
     await logout()

@@ -239,9 +239,9 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 
 ```bash
 CURSOR_ENABLED=true
-CURSOR_BRIDGE_SCRIPT=C:/Users/Administrator/WorkBuddy/Claw/cursor-cli-bridge/scripts/cursor_agent.py  # 默认已填
-CURSOR_PYTHON=C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.exe          # 默认已填
-CURSOR_MODEL=composer-2.5   # 默认已填，走订阅额度
+CURSOR_BRIDGE_SCRIPT=D:/jieruan/buglow/tools/cursor-cli-bridge/scripts/cursor_agent.py  # 默认已填
+CURSOR_PYTHON=C:/Users/zm/AppData/Local/Programs/Python/Python311/python.exe            # 默认已填
+CURSOR_MODEL=auto           # Free 可用；付费账号可改 composer-2.5
 CURSOR_TIMEOUT=600          # 单任务超时秒数
 ```
 

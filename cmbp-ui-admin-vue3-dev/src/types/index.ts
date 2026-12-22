@@ -124,7 +124,10 @@ export interface BugStats {
 
 export interface FixTask {
   id: number
+  /** 本地缺陷主键 */
   bugId: number
+  /** 禅道 bugId，列表「缺陷」列优先展示 */
+  sourceBugId?: number
   status: string
   assignee?: string
   repo?: string

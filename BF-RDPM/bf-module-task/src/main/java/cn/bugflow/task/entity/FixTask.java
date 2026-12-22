@@ -12,7 +12,11 @@ import java.time.LocalDateTime;
 public class FixTask {
     @TableId(type = IdType.AUTO)
     private Long id;
+    /** 本地缺陷主键（fix_task.bug_id） */
     private Long bugId;
+    /** 禅道 bugId，仅展示用，不落库 */
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private Long sourceBugId;
     private String idempotencyKey;
     private String repo;
     /** 本机 Git 工作副本绝对路径，创建任务时从项目配置带入 */

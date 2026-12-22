@@ -70,13 +70,16 @@ public class TaskService {
                 ? "main" : module.getDefaultBranch();
         String workspace = module == null ? null : module.getLocalPath();
 
+        // 工作分支编号优先用禅道 bugId，与缺陷清单编号一致
+        Long branchBugId = bug.getSourceBugId() != null ? bug.getSourceBugId() : bug.getId();
         FixTask task = new FixTask();
         task.setBugId(req.getBugId());
+        task.setSourceBugId(bug.getSourceBugId());
         task.setIdempotencyKey(req.getIdempotencyKey());
         task.setRepo(repo);
         task.setWorkspace(workspace);
         task.setBaseBranch(baseBranch);
-        task.setWorkBranch("fix/bug-" + req.getBugId() + "-" + System.currentTimeMillis());
+        task.setWorkBranch("fix/bug-" + branchBugId + "-" + System.currentTimeMillis());
         task.setStatus("CREATED");
         task.setAcceptance(req.getAcceptance() == null ? "" : String.join("; ", req.getAcceptance()));
         task.setTimeoutAt(LocalDateTime.now().plusSeconds(timeoutSeconds));
@@ -114,6 +117,7 @@ public class TaskService {
         if (bug != null) {
             bug.setFixStatus("FIXING");
             bugMapper.updateById(bug);
+            task.setSourceBugId(bug.getSourceBugId());
         }
         auditService.record(executor, "TASK_CLAIM", "FIX_TASK", task.getId(), null);
         return task;
@@ -254,17 +258,29 @@ public class TaskService {
 
     public List<FixTask> list(TaskQuery q) {
         TaskQuery query = q == null ? new TaskQuery() : q;
-        return taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
+        Long keywordAsId = parseLong(query.getKeyword());
+        List<Long> bugIdsBySource = keywordAsId == null ? List.of() : bugMapper.selectList(
+                Wrappers.<Bug>lambdaQuery().eq(Bug::getSourceBugId, keywordAsId)
+                        .select(Bug::getId)).stream().map(Bug::getId).toList();
+        List<FixTask> tasks = taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
                 .eq(query.getStatus() != null && !query.getStatus().isBlank(), FixTask::getStatus, query.getStatus())
                 .like(query.getAssignee() != null && !query.getAssignee().isBlank(), FixTask::getAssignee, query.getAssignee())
                 .like(query.getRepo() != null && !query.getRepo().isBlank(), FixTask::getRepo, query.getRepo())
                 .and(query.getKeyword() != null && !query.getKeyword().isBlank(),
-                        w -> w.like(FixTask::getRepo, query.getKeyword())
-                                .or().like(FixTask::getWorkBranch, query.getKeyword())
-                                .or().like(FixTask::getAcceptance, query.getKeyword())
-                                .or().like(FixTask::getAssignee, query.getKeyword())
-                                .or().like(FixTask::getStatus, query.getKeyword())
-                                .or().like(FixTask::getBaseBranch, query.getKeyword()))
+                        w -> {
+                            w.like(FixTask::getRepo, query.getKeyword())
+                                    .or().like(FixTask::getWorkBranch, query.getKeyword())
+                                    .or().like(FixTask::getAcceptance, query.getKeyword())
+                                    .or().like(FixTask::getAssignee, query.getKeyword())
+                                    .or().like(FixTask::getStatus, query.getKeyword())
+                                    .or().like(FixTask::getBaseBranch, query.getKeyword());
+                            if (keywordAsId != null) {
+                                w.or().eq(FixTask::getBugId, keywordAsId);
+                                if (!bugIdsBySource.isEmpty()) {
+                                    w.or().in(FixTask::getBugId, bugIdsBySource);
+                                }
+                            }
+                        })
                 .ge(query.getCreatedDateFrom() != null && !query.getCreatedDateFrom().isBlank(),
                         FixTask::getCreatedAt, query.getCreatedDateFrom() != null && !query.getCreatedDateFrom().isBlank()
                                 ? LocalDate.parse(query.getCreatedDateFrom()).atStartOfDay() : null)
@@ -272,16 +288,22 @@ public class TaskService {
                         FixTask::getCreatedAt, query.getCreatedDateTo() != null && !query.getCreatedDateTo().isBlank()
                                 ? LocalDate.parse(query.getCreatedDateTo()).atTime(LocalTime.MAX) : null)
                 .orderByDesc(FixTask::getCreatedAt));
+        fillSourceBugId(tasks);
+        return tasks;
     }
 
     public FixTask get(Long id) {
-        return requireTask(id);
+        FixTask task = requireTask(id);
+        fillSourceBugId(List.of(task));
+        return task;
     }
 
     public List<FixTask> byBug(Long bugId) {
-        return taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
+        List<FixTask> tasks = taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
                 .eq(FixTask::getBugId, bugId)
                 .orderByDesc(FixTask::getCreatedAt));
+        fillSourceBugId(tasks);
+        return tasks;
     }
 
     public FixResult resultOf(Long taskId) {
@@ -289,6 +311,40 @@ public class TaskService {
                 .eq(FixResult::getTaskId, taskId)
                 .orderByDesc(FixResult::getId)
                 .last("limit 1"));
+    }
+
+    /** 批量填充禅道 bugId，供列表/详情展示 */
+    private void fillSourceBugId(List<FixTask> tasks) {
+        if (tasks == null || tasks.isEmpty()) {
+            return;
+        }
+        List<Long> bugIds = tasks.stream()
+                .map(FixTask::getBugId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (bugIds.isEmpty()) {
+            return;
+        }
+        java.util.Map<Long, Long> sourceByBugId = bugMapper.selectBatchIds(bugIds).stream()
+                .filter(b -> b.getSourceBugId() != null)
+                .collect(java.util.stream.Collectors.toMap(Bug::getId, Bug::getSourceBugId, (a, b) -> a));
+        tasks.forEach(t -> t.setSourceBugId(sourceByBugId.get(t.getBugId())));
+    }
+
+    private static Long parseLong(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || !trimmed.chars().allMatch(Character::isDigit)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(trimmed);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private FixTask requireTask(Long id) {
