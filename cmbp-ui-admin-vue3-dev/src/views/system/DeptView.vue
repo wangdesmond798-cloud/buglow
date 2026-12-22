@@ -23,11 +23,13 @@
           <el-tag :type="row.enabled === 1 ? 'success' : 'danger'" size="small">{{ row.enabled === 1 ? '启用' : '停用' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="240" min-width="240" fixed="right" class-name="col-actions">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openCreate(row as SysDept)">新增子部门</el-button>
-          <el-button link type="primary" @click="openEdit(row as SysDept)">编辑</el-button>
-          <el-button link type="danger" @click="remove(row as SysDept)">删除</el-button>
+          <div class="table-actions">
+            <el-button link type="primary" @click="openCreate(row as SysDept)">新增子部门</el-button>
+            <el-button link type="primary" @click="openEdit(row as SysDept)">编辑</el-button>
+            <el-button link type="danger" @click="remove(row as SysDept)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>

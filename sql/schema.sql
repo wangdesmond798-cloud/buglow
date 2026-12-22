@@ -272,6 +272,19 @@ CREATE TABLE IF NOT EXISTS `sys_role_menu` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色菜单关联';
 
 -- -------------------------------------------------------------
+-- 6.5b sys_config 系统配置：组织默认主题等键值
+-- -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `sys_config` (
+  `id`           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `config_key`   VARCHAR(64)  NOT NULL                COMMENT '配置键',
+  `config_value` MEDIUMTEXT       DEFAULT NULL        COMMENT '配置值（JSON/文本）',
+  `remark`       VARCHAR(255)     DEFAULT NULL        COMMENT '备注',
+  `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_config_key` (`config_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统配置';
+
+-- -------------------------------------------------------------
 -- 6.6 sys_notify_template 消息模板：站内信/消息提醒（迁移自 WH）
 -- -------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `sys_notify_template` (
@@ -419,8 +432,7 @@ INSERT IGNORE INTO `sys_menu` (`id`,`parent_id`,`name`,`code`,`type`,`path`,`ico
   (8,5,'菜单管理','system:menu:list','M','/system/menu','Menu',3,1,1),
   (9,5,'部门管理','system:dept:list','M','/system/dept','OfficeBuilding',4,1,1),
   (10,0,'系统配置','system:settings:list','M','/settings','Tools',4,1,1),
-  (11,5,'界面设计','system:theme:list','M','/system/theme','Brush',5,1,1),
-  (12,5,'列表设计','system:list-design:list','M','/system/list-design','Grid',6,1,1),
+  (11,5,'外观与列表','system:theme:list','M','/system/theme','Brush',5,1,1),
   (13,5,'消息提醒','system:notify:list','M','/system/notify','Bell',7,1,1),
   (14,5,'定时任务','infra:job:list','M','/system/job','Clock',8,1,1);
 
@@ -453,7 +465,7 @@ ALTER TABLE `sys_role` AUTO_INCREMENT=4;
 ALTER TABLE `sys_dept` AUTO_INCREMENT=4;
 ALTER TABLE `sys_user` AUTO_INCREMENT=5;
 ALTER TABLE `project_member` AUTO_INCREMENT=3;
-ALTER TABLE `sys_menu` AUTO_INCREMENT=16;
+ALTER TABLE `sys_menu` AUTO_INCREMENT=17;
 ALTER TABLE `requirement` AUTO_INCREMENT=305;
 ALTER TABLE `sys_notify_template` AUTO_INCREMENT=3;
 ALTER TABLE `infra_job` AUTO_INCREMENT=4;

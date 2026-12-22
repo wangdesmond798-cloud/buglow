@@ -340,13 +340,14 @@ onMounted(() => {
   font-size: 13px;
 }
 .detail-row span {
-  color: #94a3b8;
+  color: var(--bf-muted, #94a3b8);
 }
 .detail-content {
   margin-top: 12px;
   padding: 12px;
   border-radius: var(--bf-radius);
   background: var(--bf-primary-soft, rgba(11, 114, 133, 0.06));
+  border: 1px solid var(--bf-border);
   white-space: pre-wrap;
 }
 </style>

@@ -18,6 +18,7 @@ public class WebConfig implements WebMvcConfigurer {
                 .addPathPatterns("/api/**")
                 .excludePathPatterns(
                         "/api/auth/login",
+                        "/api/auth/theme/default", // 登录页可读组织默认主题
                         "/api/tasks/next",
                         "/api/tasks/*/result",
                         "/api/files/zentao/*"   // 问题描述截图：<img> 标签无法携带 Authorization 头

@@ -22,11 +22,13 @@
           <el-tag :type="row.enabled === 1 ? 'success' : 'danger'" size="small">{{ row.enabled === 1 ? '启用' : '停用' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="240" fixed="right">
+      <el-table-column label="操作" width="240" min-width="240" fixed="right" class-name="col-actions">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row as SysRole)">编辑</el-button>
-          <el-button link type="warning" @click="openAuth(row as SysRole)">分配菜单</el-button>
-          <el-button link type="danger" :disabled="row.code === 'admin'" @click="remove(row as SysRole)">删除</el-button>
+          <div class="table-actions">
+            <el-button link type="primary" @click="openEdit(row as SysRole)">编辑</el-button>
+            <el-button link type="warning" @click="openAuth(row as SysRole)">分配菜单</el-button>
+            <el-button link type="danger" :disabled="row.code === 'admin'" @click="remove(row as SysRole)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
