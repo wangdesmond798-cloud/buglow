@@ -6,6 +6,7 @@ import cn.bugflow.bug.mapper.BugMapper;
 import cn.bugflow.bug.mapper.ProjectModuleMapper;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.AutoFixResult;
+import cn.bugflow.task.dto.ReworkRequest;
 import cn.bugflow.task.dto.TaskCreateRequest;
 import cn.bugflow.task.dto.TaskResultRequest;
 import cn.bugflow.task.entity.FixResult;
@@ -40,51 +41,74 @@ public class AutoFixService {
 
     public AutoFixResult autoFix(Long bugId, List<String> acceptance) {
         log.info("收到一键修复请求 bugId={}", bugId);
-        Bug bug = bugMapper.selectById(bugId);
-        if (bug == null) {
-            log.warn("一键修复中止：缺陷不存在 bugId={}", bugId);
-            throw new BizException(404, "缺陷不存在");
-        }
-        ProjectModule module = moduleMapper.selectById(bug.getModuleId());
-        if (module == null) {
-            log.warn("一键修复中止：缺陷未关联项目 bugId={}", bugId);
-            throw new BizException(400, "缺陷未关联项目，请先维护项目配置");
-        }
-        if (!StringUtils.hasText(module.getLocalPath())) {
-            log.warn("一键修复中止：项目未配置本地工作副本 bugId={} moduleId={}", bugId, module.getId());
-            throw new BizException(400, "项目未配置本地工作副本路径，请先在项目配置中维护");
-        }
-        if (!cursorCliExecutor.isEnabled()) {
-            log.warn("一键修复中止：AI 执行器未启用（CURSOR_ENABLED=false）bugId={}", bugId);
-            throw new BizException(400, "AI 执行器未启用，请设置环境变量 CURSOR_ENABLED=true 并重启后端");
-        }
-        Path workspace = Path.of(module.getLocalPath()).toAbsolutePath().normalize();
-        if (!Files.isDirectory(workspace)) {
-            log.warn("一键修复中止：本地工作副本目录不存在 bugId={} 目录={}", bugId, workspace);
-            throw new BizException(400, "本地工作副本目录不存在：" + workspace);
-        }
-        String baseBranch = StringUtils.hasText(module.getDefaultBranch())
-                ? module.getDefaultBranch().trim() : "main";
-
+        Bug bug = requireBug(bugId);
+        validateWorkspace(bugId, bug);
         FixTask task = taskService.create(new TaskCreateRequest() {{
             setBugId(bugId);
             setIdempotencyKey("autofix-" + bugId + "-" + System.currentTimeMillis());
             setAcceptance(acceptance);
         }});
+        return startAndExecute(task, bug, false);
+    }
+
+    /** 人工复核发现结果不对：基于上一轮任务重新修改，保留历史任务并带上复核意见 */
+    public AutoFixResult rework(Long taskId, ReworkRequest req) {
+        log.info("收到重新修复请求 taskId={}", taskId);
+        FixTask previous = taskService.get(taskId);
+        Bug bug = requireBug(previous.getBugId());
+        validateWorkspace(previous.getBugId(), bug);
+        FixTask task = taskService.rework(taskId, req);
+        return startAndExecute(task, bug, true);
+    }
+
+    private Bug requireBug(Long bugId) {
+        Bug bug = bugMapper.selectById(bugId);
+        if (bug == null) {
+            log.warn("修复中止：缺陷不存在 bugId={}", bugId);
+            throw new BizException(404, "缺陷不存在");
+        }
+        return bug;
+    }
+
+    private void validateWorkspace(Long bugId, Bug bug) {
+        ProjectModule module = moduleMapper.selectById(bug.getModuleId());
+        if (module == null) {
+            log.warn("修复中止：缺陷未关联项目 bugId={}", bugId);
+            throw new BizException(400, "缺陷未关联项目，请先维护项目配置");
+        }
+        if (!StringUtils.hasText(module.getLocalPath())) {
+            log.warn("修复中止：项目未配置本地工作副本 bugId={} moduleId={}", bugId, module.getId());
+            throw new BizException(400, "项目未配置本地工作副本路径，请先在项目配置中维护");
+        }
+        if (!cursorCliExecutor.isEnabled()) {
+            log.warn("修复中止：AI 执行器未启用（CURSOR_ENABLED=false）bugId={}", bugId);
+            throw new BizException(400, "AI 执行器未启用，请设置环境变量 CURSOR_ENABLED=true 并重启后端");
+        }
+        Path workspace = Path.of(module.getLocalPath()).toAbsolutePath().normalize();
+        if (!Files.isDirectory(workspace)) {
+            log.warn("修复中止：本地工作副本目录不存在 bugId={} 目录={}", bugId, workspace);
+            throw new BizException(400, "本地工作副本目录不存在：" + workspace);
+        }
+    }
+
+    private AutoFixResult startAndExecute(FixTask task, Bug bug, boolean rework) {
+        Long bugId = bug.getId();
         taskService.assign(task.getId(), "cursor-executor");
         task = taskService.markFixing(task.getId(), "cursor-executor");
 
         AutoFixResult result = new AutoFixResult();
         result.setTask(task);
+        Path workspace = Path.of(task.getWorkspace()).toAbsolutePath().normalize();
         result.setWorkspace(workspace.toString());
         result.setBranch(task.getWorkBranch());
+        String baseBranch = StringUtils.hasText(task.getBaseBranch()) ? task.getBaseBranch().trim() : "main";
         String originalBranch = gitQuiet(workspace, "branch", "--show-current");
         boolean isGitRepo = Boolean.TRUE.equals(gitQuietBool(workspace, "rev-parse", "--is-inside-work-tree"));
         boolean branchCreated = false;
 
         try {
-            log.info("一键修复开始 bugId={} taskId={} 工作副本={} 基准分支={} 是否Git仓库={}",
-                    bugId, task.getId(), workspace, baseBranch, isGitRepo);
+            log.info("{}开始 bugId={} taskId={} 工作副本={} 基准分支={} 是否Git仓库={}",
+                    rework ? "重新修复" : "一键修复", bugId, task.getId(), workspace, baseBranch, isGitRepo);
             // Git 操作全部为可选增强：仅在本地工作副本确实是 Git 仓库时尝试建隔离分支；
             // 不是 Git 仓库、无基准分支、有未提交改动或任何 Git 失败，都只记日志、绝不阻断 Cursor 修改本地文件。
             if (isGitRepo) {
@@ -107,7 +131,8 @@ public class AutoFixService {
             }
 
             long started = System.currentTimeMillis();
-            log.info("开始调用 Cursor bugId={} taskId={} 工作副本={}（代码改动在此目录实时发生）", bugId, task.getId(), workspace);
+            log.info("开始调用 Cursor bugId={} taskId={} 工作副本={} 是否返工={}（代码改动在此目录实时发生）",
+                    bugId, task.getId(), workspace, rework);
             String output = cursorCliExecutor.execute(task, bug);
             long durationMs = System.currentTimeMillis() - started;
             ExecutionReport report = parse(output);
@@ -144,13 +169,14 @@ public class AutoFixService {
             result.setTestPassed(passed);
             result.setExecSucceeded(execSucceeded);
             result.setMessage(execSucceeded
-                    ? "自动修复执行完成，代码已修改，请人工复核测试后手动提交"
-                    : "自动修复未产生有效结果，请人工复核");
-            log.info("一键修复执行完毕 bugId={} taskId={} 分支={} 耗时={}ms 执行成功={} 测试通过={} 变更文件={}",
-                    bugId, task.getId(), task.getWorkBranch(), durationMs, execSucceeded, passed, changedFiles);
+                    ? (rework ? "重新修改执行完成，代码已更新，请人工复核后手动提交" : "自动修复执行完成，代码已修改，请人工复核测试后手动提交")
+                    : (rework ? "重新修改未产生有效结果，请人工复核" : "自动修复未产生有效结果，请人工复核"));
+            log.info("{}执行完毕 bugId={} taskId={} 分支={} 耗时={}ms 执行成功={} 测试通过={} 变更文件={}",
+                    rework ? "重新修复" : "一键修复", bugId, task.getId(), task.getWorkBranch(),
+                    durationMs, execSucceeded, passed, changedFiles);
         } catch (Exception e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            log.warn("自动修复失败，bugId={}, taskId={}, reason={}", bugId, task.getId(), message);
+            log.warn("{}失败，bugId={}, taskId={}, reason={}", rework ? "重新修复" : "自动修复", bugId, task.getId(), message);
             // 仅当本次确实建了工作分支时，失败后才考虑切回；非 Git 仓库或未建分支则不碰 Git。
             if (branchCreated && StringUtils.hasText(originalBranch) && !task.getWorkBranch().equals(originalBranch)) {
                 try {
@@ -179,7 +205,7 @@ public class AutoFixService {
                 log.error("自动修复失败结果回写失败，taskId={}", task.getId(), submitError);
             }
             result.setTestPassed(false);
-            result.setMessage("自动修复失败：" + message);
+            result.setMessage((rework ? "重新修复失败：" : "自动修复失败：") + message);
         }
         return result;
     }

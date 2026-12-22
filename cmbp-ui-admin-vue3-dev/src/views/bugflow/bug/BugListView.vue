@@ -60,15 +60,15 @@
     </div>
 
     <el-alert
-      v-if="autoFixingId !== null"
+      v-if="autoFixingId !== null || reworkingTaskId !== null"
       class="autofix-running"
       type="info"
       :closable="false"
       show-icon
     >
-      <template #title>一键修复执行中 · 已用时 {{ autoFixElapsed }} 秒</template>
+      <template #title>{{ reworkingTaskId !== null ? '重新修改' : '一键修复' }}执行中 · 已用时 {{ autoFixElapsed }} 秒</template>
       <template #default>
-        缺陷 #{{ autoFixingId }} 正在本地工作副本中切换分支并由 Cursor 修改代码。请打开该项目配置的本地目录查看文件实时变化；执行完成后此处自动显示结果。
+        {{ reworkingTaskId !== null ? `任务 #${reworkingTaskId}` : `缺陷 #${autoFixingId}` }} 正在本地工作副本中由 Cursor 修改代码。请打开该项目配置的本地目录查看文件实时变化；执行完成后此处自动显示结果。
       </template>
     </el-alert>
 
@@ -200,8 +200,15 @@
         <h4>关联修复任务</h4>
         <el-timeline v-if="bugTasks.length">
           <el-timeline-item v-for="t in bugTasks" :key="t.id" :timestamp="t.createdAt || ''" placement="top">
-            <el-tag size="small" :type="statusType(t.status)">{{ t.status }}</el-tag>
+            <el-tag size="small" :type="statusType(t.status)">{{ statusLabel(t.status) }}</el-tag>
             <span style="margin-left: 8px">任务 #{{ t.id }} · {{ t.workBranch }}</span>
+            <el-button
+              v-if="['REVIEWING', 'FAILED', 'PENDING'].includes(t.status)"
+              link type="warning"
+              style="margin-left: 8px"
+              :loading="reworkingTaskId === t.id"
+              @click="openRework(t as FixTask)"
+            >重新修改</el-button>
             <div v-if="t.acceptance" class="muted">验收：{{ t.acceptance }}</div>
           </el-timeline-item>
         </el-timeline>
@@ -230,6 +237,36 @@
         <el-button type="primary" :loading="creating" @click="submitTask">创建并指派</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="reworkVisible" title="重新修改" width="520px">
+      <el-form label-width="100px" v-if="reworkTarget">
+        <el-form-item label="上一轮任务">
+          <span>任务 #{{ reworkTarget.id }} · {{ statusLabel(reworkTarget.status) }}</span>
+        </el-form-item>
+        <el-form-item label="复核意见">
+          <el-input
+            v-model="reworkForm.comment"
+            type="textarea"
+            :rows="4"
+            placeholder="写清楚上一轮哪里不对，例如：按钮点击后仍报空指针，需增加空值判断"
+          />
+        </el-form-item>
+        <el-form-item label="本轮补充验收">
+          <el-input
+            v-model="reworkForm.acceptance"
+            type="textarea"
+            :rows="3"
+            placeholder="可选；留空则继承上一轮验收标准"
+          />
+        </el-form-item>
+        <el-alert type="info" :closable="false" show-icon
+          title="将新建返工任务，旧任务与修复结果保留；改动仍只发生在本地工作副本，不自动提交或推送。" />
+      </el-form>
+      <template #footer>
+        <el-button @click="reworkVisible = false">取消</el-button>
+        <el-button type="warning" :loading="reworkingTaskId !== null" @click="submitRework">开始重新修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -240,7 +277,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import {
   getBugs, getBugStats, getBugTasks, getModules,
-  createTask, assignTask, autoFixBug, ignoreBug, resolveBug as resolveBugApi, runSync
+  createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi, runSync
 } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
@@ -270,6 +307,10 @@ const autoFixingId = ref<number | null>(null)
 const autoFixResult = ref<AutoFixResult | null>(null)
 const autoFixElapsed = ref(0)
 let autoFixTimer: ReturnType<typeof setInterval> | null = null
+const reworkVisible = ref(false)
+const reworkTarget = ref<FixTask | null>(null)
+const reworkingTaskId = ref<number | null>(null)
+const reworkForm = reactive({ comment: '', acceptance: '' })
 
 const statuses = [
   { value: 'PENDING', label: '待处理' },
@@ -461,7 +502,7 @@ function apiError(e: unknown): string {
 }
 
 async function autoFix(bug: BugItem) {
-  if (autoFixingId.value !== null) return
+  if (autoFixingId.value !== null || reworkingTaskId.value !== null) return
   autoFixingId.value = bug.id
   autoFixElapsed.value = 0
   const startedAt = Date.now()
@@ -489,6 +530,51 @@ async function autoFix(bug: BugItem) {
       autoFixTimer = null
     }
     autoFixingId.value = null
+  }
+}
+
+function openRework(task: FixTask) {
+  if (autoFixingId.value !== null || reworkingTaskId.value !== null) return
+  reworkTarget.value = task
+  reworkForm.comment = ''
+  reworkForm.acceptance = ''
+  reworkVisible.value = true
+}
+
+async function submitRework() {
+  if (!reworkTarget.value || reworkingTaskId.value !== null || autoFixingId.value !== null) return
+  const sourceTaskId = reworkTarget.value.id
+  reworkingTaskId.value = sourceTaskId
+  autoFixElapsed.value = 0
+  const startedAt = Date.now()
+  autoFixTimer = setInterval(() => {
+    autoFixElapsed.value = Math.floor((Date.now() - startedAt) / 1000)
+  }, 1000)
+  try {
+    const res = await reworkTask(sourceTaskId, {
+      comment: reworkForm.comment.trim() || '人工复核未通过，需重新修改',
+      acceptance: reworkForm.acceptance.split('\n').map(s => s.trim()).filter(Boolean)
+    })
+    autoFixResult.value = res.data
+    reworkVisible.value = false
+    if (res.data?.execSucceeded || res.data?.testPassed) {
+      ElMessage.success(`重新修改完成：${res.data.message}`)
+    } else {
+      ElMessage.warning(res.data?.message || '重新修改已执行，需人工复核')
+    }
+    await load()
+    if (detailVisible.value && current.value) {
+      const tasksRes = await getBugTasks(current.value.id)
+      bugTasks.value = tasksRes.data || []
+    }
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  } finally {
+    if (autoFixTimer !== null) {
+      clearInterval(autoFixTimer)
+      autoFixTimer = null
+    }
+    reworkingTaskId.value = null
   }
 }
 

@@ -41,6 +41,12 @@
             <el-button link type="primary" @click="openDetail(row as FixTask)">详情</el-button>
             <el-button link type="warning" :disabled="row.status !== 'FIXING'" @click="openResult(row as FixTask)">提交结果</el-button>
             <el-button link type="success" :disabled="row.status !== 'REVIEWING'" @click="openReview(row as FixTask)">复核</el-button>
+            <el-button
+              link type="danger"
+              :disabled="!['REVIEWING', 'FAILED', 'PENDING'].includes(row.status) || reworkingTaskId === row.id"
+              :loading="reworkingTaskId === row.id"
+              @click="openReworkDialog(row as FixTask)"
+            >重新修改</el-button>
           </template>
         </el-table-column>
         <el-table-column
@@ -114,13 +120,26 @@
         <el-button type="primary" @click="submitReview">确认</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="reworkDialogVisible" title="重新修改" width="460px">
+      <el-input
+        v-model="reworkComment"
+        type="textarea"
+        :rows="4"
+        placeholder="复核意见：上一轮哪里不对，本轮需要改什么"
+      />
+      <template #footer>
+        <el-button @click="reworkDialogVisible = false">取消</el-button>
+        <el-button type="warning" :loading="reworkingTaskId !== null" @click="submitRework">开始重新修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getTasks, getTask, claimNext, submitResult as apiSubmitResult, reviewTask } from '../../../api'
+import { getTasks, getTask, claimNext, submitResult as apiSubmitResult, reviewTask, reworkTask } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
 import { buildFilterParams } from '../../../config/listFilters'
@@ -148,6 +167,9 @@ const resultForm = reactive({
   errorMessage: ''
 })
 const reviewForm = reactive({ approved: true, comment: '' })
+const reworkDialogVisible = ref(false)
+const reworkComment = ref('')
+const reworkingTaskId = ref<number | null>(null)
 
 function statusType(s: string): 'info' | 'primary' | 'success' | 'warning' | 'danger' {
   const map: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {
@@ -232,6 +254,30 @@ async function submitReview() {
   ElMessage.success('复核已提交')
   reviewVisible.value = false
   await load()
+}
+
+function openReworkDialog(task: FixTask) {
+  currentTask.value = task
+  reworkComment.value = ''
+  reworkDialogVisible.value = true
+}
+
+async function submitRework() {
+  if (!currentTask.value || reworkingTaskId.value !== null) return
+  reworkingTaskId.value = currentTask.value.id
+  try {
+    const res = await reworkTask(currentTask.value.id, {
+      comment: reworkComment.value.trim() || '人工复核未通过，需重新修改'
+    })
+    ElMessage.success(`重新修改已启动，新任务 #${res.data.task.id}`)
+    reworkDialogVisible.value = false
+    await load()
+  } catch (e: unknown) {
+    const err = e as { response?: { data?: { message?: string } }; message?: string }
+    ElMessage.error(err.response?.data?.message || err.message || '重新修改失败')
+  } finally {
+    reworkingTaskId.value = null
+  }
 }
 
 onMounted(load)

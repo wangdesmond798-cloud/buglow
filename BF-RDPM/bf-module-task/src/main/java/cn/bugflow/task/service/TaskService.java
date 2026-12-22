@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import cn.bugflow.framework.audit.AuditService;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.ReviewRequest;
+import cn.bugflow.task.dto.ReworkRequest;
 import cn.bugflow.task.dto.TaskQuery;
 import cn.bugflow.task.dto.TaskCreateRequest;
 import cn.bugflow.task.dto.TaskResultRequest;
@@ -19,10 +20,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -189,6 +192,63 @@ public class TaskService {
             bugMapper.updateById(bug);
         }
         auditService.record("reviewer", approved ? "TASK_APPROVE" : "TASK_REJECT", "FIX_TASK", taskId, req.getComment());
+        return task;
+    }
+
+    /** 人工复核不通过或执行失败后，基于原任务创建返工任务。历史任务保留，不覆盖原结果。 */
+    @Transactional
+    public FixTask rework(Long taskId, ReworkRequest req) {
+        FixTask previous = requireTask(taskId);
+        if (!Set.of("REVIEWING", "FAILED", "PENDING").contains(previous.getStatus())) {
+            throw new BizException(409, "只有待复核、失败或待处理状态的任务可以重新修改");
+        }
+        Long active = taskMapper.selectCount(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getBugId, previous.getBugId())
+                .in(FixTask::getStatus, ACTIVE)
+                .ne(FixTask::getId, previous.getId()));
+        if (active != null && active > 0) {
+            throw new BizException(409, "该缺陷已有其他进行中的任务，请先关闭后再重新修改");
+        }
+
+        String reason = req == null || !StringUtils.hasText(req.getComment())
+                ? "人工复核未通过，需根据复核意见重新修改"
+                : req.getComment().trim();
+        List<String> acceptance = new ArrayList<>();
+        if (req != null && req.getAcceptance() != null) {
+            for (String item : req.getAcceptance()) {
+                if (StringUtils.hasText(item)) {
+                    acceptance.add(item.trim());
+                }
+            }
+        }
+        if (acceptance.isEmpty() && StringUtils.hasText(previous.getAcceptance())) {
+            for (String item : previous.getAcceptance().split("[;\\n]")) {
+                if (StringUtils.hasText(item)) {
+                    acceptance.add(item.trim());
+                }
+            }
+        }
+        acceptance.add("返工任务：上一轮任务 #" + previous.getId());
+        acceptance.add("返工原因：" + reason);
+
+        if ("REVIEWING".equals(previous.getStatus()) || "PENDING".equals(previous.getStatus())) {
+            previous.setStatus("PENDING");
+            taskMapper.updateById(previous);
+            Bug bug = bugMapper.selectById(previous.getBugId());
+            if (bug != null) {
+                bug.setFixStatus("PENDING");
+                bugMapper.updateById(bug);
+            }
+        }
+        auditService.record("reviewer", "TASK_REJECT", "FIX_TASK", previous.getId(), reason);
+
+        FixTask task = create(new TaskCreateRequest() {{
+            setBugId(previous.getBugId());
+            setIdempotencyKey("rework-" + previous.getId() + "-" + System.currentTimeMillis());
+            setAcceptance(acceptance);
+        }});
+        auditService.record("reviewer", "TASK_REWORK", "FIX_TASK", task.getId(),
+                "reworkOf=" + previous.getId() + "; " + reason);
         return task;
     }
 

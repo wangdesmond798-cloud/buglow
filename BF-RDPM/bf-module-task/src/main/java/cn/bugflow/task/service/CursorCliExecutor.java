@@ -54,11 +54,14 @@ public class CursorCliExecutor {
         if (!enabled) {
             return "AI 执行器未启用（CURSOR_ENABLED=false），未执行真实代码修改";
         }
+        String reworkHint = task.getAcceptance() != null && task.getAcceptance().contains("返工任务")
+                ? "这是返工任务：上一轮修改未通过人工复核，请在当前本地工作区已有修改基础上继续修正，保留已正确的部分，不要撤销或覆盖已确认正确的改动；"
+                : "";
         String prompt = String.format(
-                "修复缺陷 #%d（%s）。复现步骤：%s。验收标准：%s。请直接在当前本地工作区目录中修改代码并运行项目测试，输出变更文件与测试结果。" +
+                "修复缺陷 #%d（%s）。%s复现步骤：%s。验收标准：%s。请直接在当前本地工作区目录中修改代码并运行项目测试，输出变更文件与测试结果。" +
                         "严格约束：禁止执行 git commit、git push、git pull、git fetch 以及任何 Git 操作；" +
                         "只修改本地工作区文件，验证与提交上传一律由用户手动完成。",
-                bug.getId(), bug.getTitle(), bug.getSteps(), task.getAcceptance());
+                bug.getId(), bug.getTitle(), reworkHint, bug.getSteps(), task.getAcceptance());
         String targetWorkspace = task.getWorkspace() == null || task.getWorkspace().isBlank()
                 ? workspace : task.getWorkspace();
         return run(prompt, targetWorkspace);

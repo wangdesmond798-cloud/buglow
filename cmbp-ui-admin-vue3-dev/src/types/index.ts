@@ -162,6 +162,12 @@ export interface AutoFixResult {
   execSucceeded?: boolean
 }
 
+/** 人工复核不通过后的重新修改请求 */
+export interface ReworkRequest {
+  comment?: string
+  acceptance?: string[]
+}
+
 export interface SyncLog {
   id: number
   startedAt?: string

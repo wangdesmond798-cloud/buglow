@@ -3,6 +3,7 @@ package cn.bugflow.task.controller;
 import cn.bugflow.framework.common.R;
 import cn.bugflow.task.dto.AutoFixResult;
 import cn.bugflow.task.dto.ReviewRequest;
+import cn.bugflow.task.dto.ReworkRequest;
 import cn.bugflow.task.dto.TaskQuery;
 import cn.bugflow.task.dto.TaskCreateRequest;
 import cn.bugflow.task.dto.TaskResultRequest;
@@ -45,6 +46,13 @@ public class TaskController {
             }
         }
         return R.ok(autoFixService.autoFix(bugId, acceptance));
+    }
+
+    /** 人工复核结果不对：基于原任务重新修改，带上复核意见并保留历史任务 */
+    @PostMapping("/{id}/rework")
+    public R<AutoFixResult> rework(@PathVariable Long id,
+                                   @RequestBody(required = false) ReworkRequest request) {
+        return R.ok(autoFixService.rework(id, request));
     }
 
     @PostMapping

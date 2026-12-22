@@ -186,6 +186,7 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 | GET | `/api/tasks/{id}` | 任务详情与修复结果 |
 | POST | `/api/tasks/{id}/result` | 回传修复结果（幂等键必填） |
 | POST | `/api/tasks/{id}/review` | 人工复核 |
+| POST | `/api/tasks/{id}/rework` | 复核不通过后重新修改（新建返工任务并带复核意见） |
 | GET | `/api/notify/my` | 我的消息分页（`keyword/readStatus` 筛选） |
 | GET | `/api/notify/my/unread-count` | 当前用户未读消息数（顶部铃铛轮询） |
 | PUT | `/api/notify/my/read` | 批量标记消息为已读 |
@@ -268,6 +269,18 @@ bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCAL
 **Cursor 临时错误**：若日志出现 `Connection lost` 后 `resource_exhausted`，这是 Cursor 服务端临时限流或连接中断，不是额度真的用完（可用 `python <bridge脚本> --check` 确认账号仍登录）。此时链路会判定失败，但不会改动代码、也不会提交推送；失败后若工作副本无改动会自动切回进入前的分支，有改动则保留工作分支供人工处理。稍后重试即可。结果里的错误原因已能识别这类错误并显示可读提示。
 
 **"改成功了却显示失败"**：Cursor 标准输出是 `{"subtype":"success","is_error":false,"result":"..."}`，其中 `result` 是完整修复说明。链路现已识别该成功标志：只要 Cursor 执行成功（代码已修改），任务即进入 **REVIEWING 待复核**，不再因"没跑测试/没找到 testPassed 字段"误判失败。测试结论由你人工验证后复核决定。修复说明取自 `result` 字段并截断到 1000 字，`test_summary` 列已扩容为 `TEXT`。
+
+### 验证结果不对：重新修改
+
+人工复核发现上一轮结果不对时，在缺陷详情的「关联修复任务」中点击 **重新修改**，或在任务列表点击 **重新修改**。系统处理规则：
+
+1. 旧任务置为 `PENDING`，旧任务和旧修复结果完整保留，不覆盖历史；
+2. 新建一条返工任务，自动带上「返工任务：上一轮任务 #N」和「返工原因：复核意见」；
+3. 新任务沿用当前项目配置的本地工作副本，Cursor 提示词会明确要求基于当前本地目录已有改动继续修正，保留已正确的部分；
+4. 新任务执行完成后再次进入 `REVIEWING` 待人工复核；
+5. 全程不自动 commit、不自动 push，验证通过后仍由你手动提交和上传。
+
+如果同一个缺陷已有其他进行中的任务，系统会阻止重复返工，避免两个 Cursor 同时改同一份本地代码。
 
 旧库需执行增量脚本（两个都要执行）：
 

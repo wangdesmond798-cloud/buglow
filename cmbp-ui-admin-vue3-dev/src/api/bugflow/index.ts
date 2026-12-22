@@ -1,4 +1,4 @@
-import type { AutoFixResult, BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, SyncLog, SysUser } from '../../types'
+import type { AutoFixResult, BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
 import http from '../http'
 import { pageUsers } from '../system'
 import * as mock from './mock'
@@ -81,6 +81,37 @@ export function autoFixBug(bugId: number, acceptance: string[] = []): Promise<R<
     })
   }
   return http.post('/tasks/auto-fix', { bugId, acceptance }, { timeout: 600000 })
+}
+
+/** 复核结果不对时基于原任务重新修改：新建返工任务、带上复核意见、保留历史任务 */
+export function reworkTask(id: number, req: ReworkRequest): Promise<R<AutoFixResult>> {
+  if (USE_MOCK) {
+    return Promise.resolve({
+      code: 0,
+      message: 'ok',
+      data: {
+        task: {
+          id: 902,
+          bugId: 645,
+          status: 'REVIEWING',
+          assignee: 'cursor-executor',
+          workspace: 'F:\\BUGFLOW',
+          baseBranch: 'main',
+          workBranch: `fix/bug-rework-${id}-mock`,
+          acceptance: `返工原因：${req.comment || '人工复核未通过'}`,
+          createdAt: new Date().toISOString()
+        },
+        message: 'Mock 模式：重新修改执行完成',
+        workspace: 'F:\\BUGFLOW',
+        branch: `fix/bug-rework-${id}-mock`,
+        changedFiles: 'src/main/java/Demo.java',
+        commitList: '',
+        testPassed: true,
+        execSucceeded: true
+      }
+    })
+  }
+  return http.post(`/tasks/${id}/rework`, req, { timeout: 600000 })
 }
 
 export function claimNext(executor = 'cursor-executor'): Promise<R<FixTask | null>> {
