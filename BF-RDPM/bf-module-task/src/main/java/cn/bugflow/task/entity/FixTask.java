@@ -23,6 +23,8 @@ public class FixTask {
     private String workspace;
     private String baseBranch;
     private String workBranch;
+    /** Cursor 会话 ID，多轮对话通过 --resume 续接 */
+    private String chatId;
     private String status;
     private String assignee;
     private String acceptance;

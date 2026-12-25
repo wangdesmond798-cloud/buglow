@@ -186,6 +186,8 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 | POST | `/api/tasks/{id}/result` | 回传修复结果（幂等键必填） |
 | POST | `/api/tasks/{id}/review` | 人工复核 |
 | POST | `/api/tasks/{id}/rework` | 复核不通过后重新修改（新建返工任务并带复核意见） |
+| GET | `/api/tasks/{id}/chat` | AI 修复对话历史（每轮改了什么、如何改） |
+| POST | `/api/tasks/{id}/chat` | 对话追问：在同一 Cursor 会话中追加修改条件 |
 | GET | `/api/notify/my` | 我的消息分页（`keyword/readStatus` 筛选） |
 | GET | `/api/notify/my/unread-count` | 当前用户未读消息数（顶部铃铛轮询） |
 | PUT | `/api/notify/my/read` | 批量标记消息为已读 |
@@ -201,7 +203,7 @@ npm run dev            # http://localhost:5173，自动加载 .env + .env.local
 
 **已实现**：多模块后端骨架；项目负责人角色与项目级连接配置（地址/账号/密码/扩展配置）、项目成员管理、项目凭证加密存储与按项目同步；禅道 REST 客户端（bugs + stories 同步）；按 `(source_system, source_bug_id)` 与 `(source_system, source_story_id)` 唯一键的幂等同步；按项目模块分页筛选的需求清单与缺陷清单、缺陷四状态统计卡与点击筛选；任务幂等创建/指派/领取/回传/复核；审计日志；登录鉴权（`sys_user` + Bearer Token，默认账号 `admin` / `admin123`）；用户/角色/菜单/部门管理与按授权动态渲染的侧边栏；界面设计（主题模式/主色/侧边栏/尺寸/圆角）与列表设计（全局分页、表格样式、列显隐排序、高级筛选与模糊查询配置），均按账号持久化；消息提醒（模板/站内信/我的消息/未读徽标）与定时任务（CRON 调度/启停/立即执行/重试/调度日志/内置任务处理器）；前端页面与 Mock 模式；项目专用数据库。除登录与执行器领取/回传外，其余 `/api/**` 需携带登录 token。
 
-**未实现（后续迭代）**：Cursor 真实代码修改（默认关闭）；禅道状态回写；邮件/短信/企微告警渠道；操作日志与登录日志页面。
+**未实现（后续迭代）**：禅道状态回写；邮件/短信/企微告警渠道；操作日志与登录日志页面。
 
 **安全边界**：Cursor 执行器默认关闭；代码修改必须经隔离分支 + 人工复核，不自动合并主干。
 
@@ -267,7 +269,49 @@ bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCAL
 
 **Cursor 临时错误**：若日志出现 `Connection lost` 后 `resource_exhausted`，这是 Cursor 服务端临时限流或连接中断，不是额度真的用完（可用 `python <bridge脚本> --check` 确认账号仍登录）。此时链路会判定失败，但不会改动代码、也不会提交推送；失败后若工作副本无改动会自动切回进入前的分支，有改动则保留工作分支供人工处理。稍后重试即可。结果里的错误原因已能识别这类错误并显示可读提示。
 
-**"改成功了却显示失败"**：Cursor 标准输出是 `{"subtype":"success","is_error":false,"result":"..."}`，其中 `result` 是完整修复说明。链路现已识别该成功标志：只要 Cursor 执行成功（代码已修改），任务即进入 **REVIEWING 待复核**，不再因"没跑测试/没找到 testPassed 字段"误判失败。测试结论由你人工验证后复核决定。修复说明取自 `result` 字段并截断到 1000 字，`test_summary` 列已扩容为 `TEXT`。
+**"改成功了却显示失败"**：Cursor 标准输出是 `{"subtype":"success","is_error":false,"result":"..."}`，其中 `result` 是完整修复说明。链路现已识别该成功标志：只要 Cursor 执行成功（代码已修改），任务即进入 **REVIEWING 待复核**，不再因"没跑测试/没找到 testPassed 字段"误判失败。测试结论由你人工验证后复核决定。修复说明取自 `result` 字段，`test_summary` 列已扩容为 `TEXT`，正常反馈不再截断。
+
+### Codex 按标题/模块分批派单（手动按钮 / 定时任务）
+
+Codex 只负责**任务分配决策**，不参与单条修复、也不复核代码；代码修改仍由 Cursor 完成。两种触发方式：
+
+1. **手动按钮**：缺陷列表工具栏点击 **Codex 分配任务**，可填**标题关键词**（下拉直接选择标题【】内的业务模块，也可自由输入，支持多个与 `!` 排除）、按标题业务模块分批及分组层级、项目模块范围、统一验收标准、是否分配后立即执行；默认仅生成分批计划，确认后在进度抽屉点「执行待办分配」启动。
+2. **定时任务**：「系统管理 → 定时任务」中新建任务，处理器选 `codexDispatchJob`，配置 CRON 后自动派单；处理器参数可留空，或填 JSON（如 `{"acceptance":"修复后补充单元测试","titleKeywords":"学协会管理,成果库","titleLevel":2}`），也可直接填纯文本验收标准。
+
+执行链路：
+
+1. 筛选已配置本地工作副本、且无进行中修复任务的待修复缺陷，再按**标题关键词**与项目模块取交集；
+2. 从标题 `【一级模块--二级模块--三级模块】` 解析业务模块路径作为分批维度（可选完整路径或前 1/2/3 级），Codex（只读）决定分批顺序、每批缺陷与分配理由；后端校验分组归属、限制每批上限并补齐遗漏，保证不跨组混批、不漏单；
+3. 派单计划由单线程队列**串行**驱动 Cursor 逐条修复，同一时刻只修改一个缺陷，避免本地工作副本并发写冲突；
+4. 进度按批次与缺陷实时落库，进度抽屉显示每批的标题业务模块、分配理由、执行结果、变更文件，并可打开每条的 AI 对话窗口。
+
+Codex 全程使用 `codex exec -s read-only --skip-git-repo-check`，只输出分配计划，绝不写文件、不改代码；调用异常时自动按选定维度默认分批，不阻断流程。
+
+后端配置项（重启后生效）：
+
+```bash
+CODEX_ENABLED=true                 # 默认开启
+CODEX_COMMAND=C:/Program Files/nodejs/node_global/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe
+CODEX_TIMEOUT=600                  # 派单规划超时秒数
+CODEX_SANDBOX=read-only            # 只读沙箱，勿改成写权限
+CODEX_MAX_PER_BATCH=5              # 单模块单批最多缺陷数，超出自动拆批
+```
+
+旧库需执行 `sql/patch_codex_dispatch.sql`（幂等，建 `codex_dispatch_plan` 与 `codex_dispatch_item` 两表）及 `sql/patch_codex_dispatch_title.sql`（幂等，加 `title_keywords / title_level / title_group` 三列）。
+
+### AI 修复对话窗口（看改动、续条件）
+
+一键修复完成后会**自动弹出 AI 对话窗口**（缺陷详情结果卡片里也有「打开 AI 对话窗口」入口，任务列表有「对话」按钮）。窗口里能看到：
+
+- 每轮 Cursor **改了哪些文件**（`changedFiles`）；
+- 每轮**如何修改、为什么这么改**（AI 返回的 `result` 修复说明）；
+- 失败轮次的错误原因与耗时。
+
+对话是**真正的多轮会话**：一键修复时后端先通过 `cursor-agent create-chat` 建一个会话（`chat_id` 存进 `fix_task`），首轮和后续轮次都用 `--resume <chatId>` 续接同一会话，Cursor 保留上下文。在输入框继续写补充要求（例如「再补一个并发测试」「校验放到 service 层」），AI 会在同一上下文里接着改本地代码，不会从头开始。
+
+对话内容同样遵守安全边界：**只改本地工作区，禁止任何 Git 操作，不自动提交推送**。每轮消息落库到 `fix_chat_message`，刷新页面仍能看历史。
+
+前提：`cursor-cli-bridge` 脚本已支持 `--create-chat` 与 `--resume`（本项目使用的版本已补齐）；直连模式要求 CLI 本身已登录。老项目若升级，需执行 `sql/patch_fix_chat.sql`（幂等）。
 
 ### 验证结果不对：重新修改
 
@@ -281,11 +325,15 @@ bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCAL
 
 如果同一个缺陷已有其他进行中的任务，系统会阻止重复返工，避免两个 Cursor 同时改同一份本地代码。
 
-旧库需执行增量脚本（两个都要执行）：
+旧库需执行全部增量脚本（均幂等）：
 
 ```bash
 mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_project_repo.sql
 mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_fix_result_text.sql
+mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_fix_chat.sql
+mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_batch_fix.sql
+mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_codex_dispatch.sql
+mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -p bugflow < sql/patch_codex_dispatch_title.sql
 ```
 
 ---

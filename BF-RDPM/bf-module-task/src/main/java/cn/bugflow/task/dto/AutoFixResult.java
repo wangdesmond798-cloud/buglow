@@ -23,4 +23,6 @@ public class AutoFixResult {
     private Boolean testPassed;
     /** AI 是否执行成功（代码已修改，待人工复核测试） */
     private Boolean execSucceeded;
+    /** Cursor 会话 ID，用于打开对话窗口并续聊 */
+    private String chatId;
 }

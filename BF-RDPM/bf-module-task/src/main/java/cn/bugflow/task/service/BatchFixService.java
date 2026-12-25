@@ -1,0 +1,297 @@
+package cn.bugflow.task.service;
+
+import cn.bugflow.bug.entity.Bug;
+import cn.bugflow.bug.mapper.BugMapper;
+import cn.bugflow.framework.common.BizException;
+import cn.bugflow.task.dto.AutoFixResult;
+import cn.bugflow.task.dto.BatchFixRequest;
+import cn.bugflow.task.dto.BatchFixResult;
+import cn.bugflow.task.entity.FixBatch;
+import cn.bugflow.task.entity.FixBatchItem;
+import cn.bugflow.task.entity.FixTask;
+import cn.bugflow.task.mapper.FixBatchItemMapper;
+import cn.bugflow.task.mapper.FixBatchMapper;
+import cn.bugflow.task.mapper.FixTaskMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 批量修复：一次提交多个缺陷，单线程串行执行（同一本地工作副本不允许并发写）。
+ * - 建批次时快速返回，实际修复在后台线程逐个进行，进度实时落库供前端轮询。
+ * - 单个缺陷失败不影响后续；已有进行中任务的缺陷标记为跳过。
+ * - 支持取消：取消后剩余未开始的项标记为 CANCELLED，正在执行的一项完成后停止。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class BatchFixService {
+
+    private static final Set<String> ACTIVE_STATUS = Set.of("CREATED", "ASSIGNED", "FIXING", "REVIEWING");
+    private static final DateTimeFormatter NAME_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    /** 单线程串行执行器：保证同一时刻只有一个缺陷在工作副本中被修改 */
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "bugflow-batch-fix");
+        t.setDaemon(true);
+        return t;
+    });
+    /** 被取消的批次 ID 集合 */
+    private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
+
+    private final FixBatchMapper batchMapper;
+    private final FixBatchItemMapper itemMapper;
+    private final FixTaskMapper taskMapper;
+    private final BugMapper bugMapper;
+    private final AutoFixService autoFixService;
+    private final CursorCliExecutor cursorCliExecutor;
+
+    /** 创建批量修复批次，返回后修复在后台串行进行 */
+    @Transactional
+    public BatchFixResult create(BatchFixRequest req) {
+        if (req == null || req.getBugIds() == null || req.getBugIds().isEmpty()) {
+            throw new BizException(400, "请至少选择一个缺陷");
+        }
+        if (!cursorCliExecutor.isEnabled()) {
+            throw new BizException(400, "AI 执行器未启用，请设置 CURSOR_ENABLED=true 并重启后端");
+        }
+        // 去重并保持顺序
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        for (Long id : req.getBugIds()) {
+            if (id != null) ids.add(id);
+        }
+        if (ids.isEmpty()) {
+            throw new BizException(400, "请至少选择一个有效缺陷");
+        }
+
+        List<String> acceptance = req.getAcceptance() == null
+                ? Collections.emptyList() : req.getAcceptance();
+
+        FixBatch batch = new FixBatch();
+        batch.setName(StringUtils.hasText(req.getName())
+                ? req.getName().trim() : "批量修复 " + LocalDateTime.now().format(NAME_TIME));
+        batch.setStatus("RUNNING");
+        batch.setTotal(ids.size());
+        batch.setProcessed(0);
+        batch.setSucceeded(0);
+        batch.setFailed(0);
+        batch.setSkipped(0);
+        batch.setAcceptance(acceptance.isEmpty() ? "" : String.join("; ", acceptance));
+        batch.setCreatedAt(LocalDateTime.now());
+        batchMapper.insert(batch);
+
+        List<FixBatchItem> items = new ArrayList<>();
+        for (Long bugId : ids) {
+            Bug bug = bugMapper.selectById(bugId);
+            FixBatchItem item = new FixBatchItem();
+            item.setBatchId(batch.getId());
+            item.setBugId(bugId);
+            item.setBugTitle(bug == null ? ("缺陷 #" + bugId) : bug.getTitle());
+            item.setCreatedAt(LocalDateTime.now());
+
+            String skipReason = skipReason(bug, bugId);
+            if (skipReason != null) {
+                item.setStatus("SKIPPED");
+                item.setMessage(skipReason);
+                item.setFinishedAt(LocalDateTime.now());
+            } else {
+                item.setStatus("PENDING");
+            }
+            itemMapper.insert(item);
+            items.add(item);
+        }
+
+        int skipped = (int) items.stream().filter(i -> "SKIPPED".equals(i.getStatus())).count();
+        batch.setSkipped(skipped);
+        batch.setProcessed(skipped);
+        batchMapper.updateById(batch);
+
+        // 若全部被跳过，直接结束
+        if (skipped == items.size()) {
+            batch.setStatus("COMPLETED");
+            batch.setFinishedAt(LocalDateTime.now());
+            batchMapper.updateById(batch);
+        } else {
+            // 必须等 @Transactional 提交后再提交后台任务，否则后台线程读不到刚插入的批次与明细，会静默空跑
+            Long batchId = batch.getId();
+            List<String> acceptanceCopy = new ArrayList<>(acceptance);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        executor.submit(() -> runBatch(batchId, acceptanceCopy));
+                    }
+                });
+            } else {
+                executor.submit(() -> runBatch(batchId, acceptanceCopy));
+            }
+        }
+        log.info("批量修复已创建 batchId={} 缺陷数={} 跳过={} 验收标准={}", batch.getId(), ids.size(), skipped, acceptance);
+        return detail(batch.getId());
+    }
+
+    /** 判断某个缺陷是否应跳过 */
+    private String skipReason(Bug bug, Long bugId) {
+        if (bug == null) {
+            return "缺陷不存在";
+        }
+        Long active = taskMapper.selectCount(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getBugId, bugId)
+                .in(FixTask::getStatus, ACTIVE_STATUS));
+        if (active != null && active > 0) {
+            return "该缺陷已有进行中的修复任务，已跳过";
+        }
+        return null;
+    }
+
+    /** 后台串行执行批次 */
+    private void runBatch(Long batchId, List<String> acceptance) {
+        List<FixBatchItem> items = itemMapper.selectList(Wrappers.<FixBatchItem>lambdaQuery()
+                .eq(FixBatchItem::getBatchId, batchId)
+                .orderByAsc(FixBatchItem::getId));
+        for (FixBatchItem item : items) {
+            FixBatch batch = batchMapper.selectById(batchId);
+            if (batch == null || "CANCELLED".equals(batch.getStatus()) || cancelled.contains(batchId)) {
+                markCancelled(item);
+                continue;
+            }
+            if (!"PENDING".equals(item.getStatus())) {
+                continue;
+            }
+
+            // 标记进行中
+            item.setStatus("RUNNING");
+            item.setStartedAt(LocalDateTime.now());
+            itemMapper.updateById(item);
+            batch.setCurrentBugId(item.getBugId());
+            batch.setCurrentBugTitle(item.getBugTitle());
+            batchMapper.updateById(batch);
+            log.info("批量修复开始 batchId={} bugId={}", batchId, item.getBugId());
+
+            try {
+                AutoFixResult result = autoFixService.autoFix(item.getBugId(), acceptance);
+                if (result != null) {
+                    item.setTaskId(result.getTask() == null ? null : result.getTask().getId());
+                    item.setChatId(result.getChatId());
+                    item.setMessage(result.getMessage());
+                    item.setChangedFiles(result.getChangedFiles());
+                    boolean ok = Boolean.TRUE.equals(result.getExecSucceeded())
+                            || Boolean.TRUE.equals(result.getTestPassed());
+                    item.setStatus(ok ? "SUCCESS" : "FAILED");
+                } else {
+                    item.setStatus("FAILED");
+                    item.setMessage("未返回执行结果");
+                }
+            } catch (Exception e) {
+                item.setStatus("FAILED");
+                item.setMessage(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                log.warn("批量修复单项失败 batchId={} bugId={} reason={}", batchId, item.getBugId(), item.getMessage());
+            }
+            item.setFinishedAt(LocalDateTime.now());
+            itemMapper.updateById(item);
+            refreshCounters(batchId);
+            log.info("批量修复完成一项 batchId={} bugId={} status={}", batchId, item.getBugId(), item.getStatus());
+        }
+        finishBatch(batchId);
+    }
+
+    private void markCancelled(FixBatchItem item) {
+        if ("PENDING".equals(item.getStatus())) {
+            item.setStatus("CANCELLED");
+            item.setMessage("批次已取消");
+            item.setFinishedAt(LocalDateTime.now());
+            itemMapper.updateById(item);
+        }
+    }
+
+    /** 重新统计批次计数 */
+    private void refreshCounters(Long batchId) {
+        FixBatch batch = batchMapper.selectById(batchId);
+        if (batch == null) return;
+        List<FixBatchItem> items = itemMapper.selectList(Wrappers.<FixBatchItem>lambdaQuery()
+                .eq(FixBatchItem::getBatchId, batchId));
+        long succeeded = items.stream().filter(i -> "SUCCESS".equals(i.getStatus())).count();
+        long failed = items.stream().filter(i -> "FAILED".equals(i.getStatus())).count();
+        long skipped = items.stream().filter(i -> "SKIPPED".equals(i.getStatus())).count();
+        long cancelled = items.stream().filter(i -> "CANCELLED".equals(i.getStatus())).count();
+        long processed = items.stream().filter(i -> !"PENDING".equals(i.getStatus())
+                && !"RUNNING".equals(i.getStatus())).count();
+        batch.setSucceeded((int) succeeded);
+        batch.setFailed((int) failed);
+        batch.setSkipped((int) skipped + (int) cancelled);
+        batch.setProcessed((int) processed);
+        batchMapper.updateById(batch);
+    }
+
+    /** 收尾批次 */
+    private void finishBatch(Long batchId) {
+        refreshCounters(batchId);
+        FixBatch batch = batchMapper.selectById(batchId);
+        if (batch == null) return;
+        boolean wasCancelled = cancelled.contains(batchId);
+        if (!"CANCELLED".equals(batch.getStatus())) {
+            batch.setStatus(wasCancelled ? "CANCELLED" : "COMPLETED");
+        }
+        batch.setCurrentBugId(null);
+        batch.setCurrentBugTitle(null);
+        batch.setFinishedAt(LocalDateTime.now());
+        batchMapper.updateById(batch);
+        cancelled.remove(batchId);
+        log.info("批量修复批次结束 batchId={} status={} 成功={} 失败={} 跳过={}",
+                batchId, batch.getStatus(), batch.getSucceeded(), batch.getFailed(), batch.getSkipped());
+    }
+
+    /** 取消批次：正在执行的一项完成后停止，剩余项标记取消 */
+    public void cancel(Long batchId) {
+        FixBatch batch = batchMapper.selectById(batchId);
+        if (batch == null) {
+            throw new BizException(404, "批次不存在");
+        }
+        if (!"RUNNING".equals(batch.getStatus())) {
+            throw new BizException(409, "只有执行中的批次可以取消");
+        }
+        cancelled.add(batchId);
+        batch.setStatus("CANCELLED");
+        batchMapper.updateById(batch);
+        log.info("批量修复收到取消请求 batchId={}", batchId);
+    }
+
+    /** 批次详情 */
+    public BatchFixResult detail(Long batchId) {
+        FixBatch batch = batchMapper.selectById(batchId);
+        if (batch == null) {
+            throw new BizException(404, "批次不存在");
+        }
+        List<FixBatchItem> items = itemMapper.selectList(Wrappers.<FixBatchItem>lambdaQuery()
+                .eq(FixBatchItem::getBatchId, batchId)
+                .orderByAsc(FixBatchItem::getId));
+        BatchFixResult result = new BatchFixResult();
+        result.setBatch(batch);
+        result.setItems(items);
+        return result;
+    }
+
+    /** 批次列表（倒序，最多 50 条） */
+    public List<FixBatch> list() {
+        return batchMapper.selectList(Wrappers.<FixBatch>lambdaQuery()
+                .orderByDesc(FixBatch::getCreatedAt)
+                .last("limit 50"));
+    }
+}

@@ -577,3 +577,877 @@ body {
   align-items: center;
   margin-right: 14px;
 }
+
+/* ==========================================================================
+   Taste 增强层（Taste Skill 2.6 / triage-desk 原则）
+   --------------------------------------------------------------------------
+   原则来源：
+   - operations: "Put evidence beside the finding. Keep each number intact at
+     text zoom." / "Group labels, values and units at reading size."
+   - triage-desk: "Pair queue and case." / "On phones preserve exact values,
+     selection, keyboard access." / "Use space. Skip decorative rules."
+   实现约束：
+   - 全部由现有主题变量驱动（--bf-primary / --bf-radius / --el-color-primary），
+     用户在「界面设计」页设置的主题色、圆角、字体缩放继续生效；
+   - 每条规则带安全降级，不依赖新变量；
+   - 克制：不加装饰线、不加发光、不加重复大字，只做对齐、成组、留白与质感。
+   ========================================================================== */
+
+/* 1. 等宽数字：所有统计值、编号、时间在任何缩放下都不抖动、可逐位对齐 */
+.stat-value,
+.stat-num,
+.stat-total-value,
+.el-table .cell-time,
+.cell-time,
+.seconds,
+.autofix-running [class*='elapsed'] {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: 'tnum' 1, 'lnum' 1;
+}
+
+/* 统计卡：数值与标签成组、层次清晰（证据紧挨发现，但保留可读的垂直间距） */
+.stats-grid .stat-card,
+.card-stats .stat {
+  gap: 5px;
+}
+.stats-grid .stat-card {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.stats-grid .stat-card .stat-value,
+.card-stats .stat .stat-num {
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.stats-grid .stat-card .stat-name,
+.card-stats .stat .stat-label {
+  letter-spacing: 0.02em;
+}
+
+/* 2. 主按钮质感：来自生成的 .ts-button 规范，克制的内高光/内阴影 + 微交互；
+   颜色完全由主题变量驱动，禁用态明确，尊重减少动效偏好 */
+.page-card .el-button--primary:not(.is-link):not(.is-plain):not(.is-text),
+.project-head .el-button--primary:not(.is-link):not(.is-plain):not(.is-text),
+.card-actions .el-button--primary:not(.is-link):not(.is-plain):not(.is-text) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    inset 0 -1px 0 rgb(0 0 0 / 0.12),
+    0 1px 2px rgb(0 0 0 / 0.08);
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 160ms ease-out;
+}
+@media (hover: hover) and (pointer: fine) {
+  .page-card .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover,
+  .project-head .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover,
+  .card-actions .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.26),
+      inset 0 -1px 0 rgb(0 0 0 / 0.14),
+      0 3px 8px color-mix(in srgb, var(--el-color-primary, var(--bf-primary)) 28%, transparent);
+  }
+}
+.page-card .el-button--primary:not(.is-link):not(:disabled):active {
+  transform: translateY(0);
+  transition-duration: 80ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-card .el-button--primary,
+  .project-head .el-button--primary,
+  .card-actions .el-button--primary { transition: none !important; }
+}
+
+/* 3. 留白与分组：表头/工具栏呼吸感，页面标题区与内容区分层更清楚 */
+.page-card .el-table th.el-table__cell {
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+.toolbar {
+  padding-bottom: 2px;
+}
+/* 操作列按钮保持单行，避免「一键修复」等被拆行（evidence 与动作都要完整可读） */
+.page-card .el-table .col-actions .cell,
+.page-card .el-table .col-actions .el-button,
+.page-card .el-table .cell .el-button.is-link {
+  white-space: nowrap;
+}
+
+/* 4. 手机端：保留精确数值，避免统计卡数字被挤压换行；仅收紧间距 */
+@media (max-width: 560px) {
+  .stats-grid .stat-card,
+  .card-stats .stat {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .stats-grid .stat-value,
+  .card-stats .stat .stat-num {
+    font-size: 20px;
+    white-space: nowrap;
+  }
+  .stat-total-value { white-space: nowrap; }
+}
+
+/* 5. 窄屏侧边栏抽屉：主内容占满，侧栏默认收起、按需展开（triage-desk: 手机上保留数值与操作） */
+.header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mobile-nav-toggle {
+  font-size: 20px;
+  padding: 4px;
+  margin-left: -4px;
+  flex-shrink: 0;
+}
+.app-header .header-left strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 900px) {
+  /* 窄屏收紧右侧图标间距，标题用省略号，避免换行挤占 */
+  .app-header .header-right { gap: 6px; flex-shrink: 0; }
+}
+@media (max-width: 480px) {
+  /* 手机端 Mock 标签让位给页面标题（Mock 状态在 URL/构建里已可辨识） */
+  .app-header .header-right .el-tag { display: none; }
+}
+.mobile-nav-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1999;
+  background: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(2px);
+  animation: taste-fade 0.18s ease-out;
+}
+@keyframes taste-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (max-width: 900px) {
+  .app-aside {
+    position: fixed !important;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(82vw, 300px) !important;
+    z-index: 2000;
+    transform: translateX(-102%);
+    transition: transform 0.24s cubic-bezier(0.23, 1, 0.32, 1);
+    box-shadow: 12px 0 36px rgb(0 0 0 / 0.28);
+  }
+  .app-aside.mobile-open {
+    transform: translateX(0);
+  }
+  /* 抽屉展开时避免主内容区仍被 asideWidth=0 影响，主内容始终占满 */
+  .app-main {
+    padding: 16px 14px 24px;
+  }
+  .page-head,
+  .project-head {
+    gap: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-aside,
+  .mobile-nav-mask { transition: none !important; animation: none !important; }
+}
+
+/* ==========================================================================
+   Vibrant 炫丽层（科技感渐变 + 光晕 + 微动效）
+   --------------------------------------------------------------------------
+   与上方 Taste 克制层定位不同：这一层负责「视觉冲击力」。所有颜色同样由
+   --bf-primary / --el-color-primary 派生（color-mix），换主题色、切深浅、
+   调圆角/字体缩放都会自动跟随。悬浮动画一律尊重 prefers-reduced-motion。
+   只作用于装饰与质感，不改变任何交互结构与信息层级。
+   ========================================================================== */
+
+/* 派生色板：把主题色扩成一套可复用的渐变端点，供全层使用 */
+:root {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 62%, #67e8f9);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 78%, #4338ca);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 52%, var(--bf-vib-deep) 100%);
+}
+
+/* 1. 页面背景：两团缓慢呼吸的主题色光晕，营造纵深（浅色更淡、深色更浓） */
+.app-main::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(42vw 34vw at 88% -8%, color-mix(in srgb, var(--bf-vib-hi) 16%, transparent), transparent 62%),
+    radial-gradient(38vw 32vw at -6% 108%, color-mix(in srgb, var(--bf-vib-deep) 14%, transparent), transparent 60%);
+  animation: vib-breathe 16s ease-in-out infinite alternate;
+}
+html.dark .app-main::before {
+  background:
+    radial-gradient(46vw 36vw at 88% -8%, color-mix(in srgb, var(--bf-vib-hi) 22%, transparent), transparent 62%),
+    radial-gradient(42vw 34vw at -6% 108%, color-mix(in srgb, var(--bf-vib-deep) 20%, transparent), transparent 60%);
+}
+@keyframes vib-breathe {
+  from { opacity: 0.75; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 1; transform: translate3d(-1.5%, 1%, 0) scale(1.04); }
+}
+.app-main > * { position: relative; z-index: 1; }
+
+/* 2. 页面卡片：细腻玻璃质感 + 顶部高光描边 */
+.page-card {
+  position: relative;
+  border-color: color-mix(in srgb, var(--bf-primary) 12%, var(--bf-border));
+  box-shadow:
+    var(--bf-shadow),
+    inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
+}
+html.dark .page-card {
+  box-shadow:
+    var(--bf-shadow),
+    inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent);
+}
+
+/* 3. 主按钮：渐变填充 + 彩色发光 + 光泽扫过（shimmer） */
+.page-card .el-button--primary:not(.is-link):not(.is-plain):not(.is-text),
+.project-head .el-button--primary:not(.is-link):not(.is-plain):not(.is-text),
+.card-actions .el-button--primary:not(.is-link):not(.is-plain):not(.is-text),
+.login-btn.el-button--primary {
+  position: relative;
+  overflow: hidden;
+  border-color: transparent;
+  background-image: var(--bf-vib-grad);
+  box-shadow:
+    0 4px 14px color-mix(in srgb, var(--bf-primary) 32%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.28);
+}
+.page-card .el-button--primary:not(.is-link):not(.is-plain):not(.is-text)::after,
+.project-head .el-button--primary:not(.is-link):not(.is-plain):not(.is-text)::after,
+.card-actions .el-button--primary:not(.is-link):not(.is-plain):not(.is-text)::after,
+.login-btn.el-button--primary::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(100deg, transparent, rgb(255 255 255 / 0.42), transparent);
+  transform: skewX(-20deg);
+  transition: left 0.55s ease;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .page-card .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover::after,
+  .project-head .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover::after,
+  .card-actions .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover::after,
+  .login-btn.el-button--primary:not(:disabled):hover::after { left: 150%; }
+  .page-card .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover,
+  .project-head .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover,
+  .card-actions .el-button--primary:not(.is-link):not(.is-plain):not(.is-text):not(:disabled):hover {
+    box-shadow:
+      0 8px 22px color-mix(in srgb, var(--bf-primary) 46%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 0.34);
+  }
+}
+
+/* 4. 侧边栏：品牌角标渐变发光，激活菜单项渐变底 + 左侧霓虹条 */
+.brand-mark,
+.story-mark {
+  background: var(--bf-vib-grad) !important;
+  box-shadow:
+    0 6px 18px color-mix(in srgb, var(--bf-primary) 55%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+.app-menu .el-menu-item.is-active {
+  background:
+    linear-gradient(90deg,
+      color-mix(in srgb, var(--bf-primary) 88%, var(--bf-vib-deep)),
+      color-mix(in srgb, var(--bf-primary) 58%, transparent)) !important;
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, #fff 85%, transparent),
+    0 4px 14px color-mix(in srgb, var(--bf-primary) 28%, transparent);
+}
+
+/* 5. 页面标题 / 项目名：渐变文字（深浅模式都保持足够对比） */
+.page-head h2,
+.project-head h2,
+.project-bar-name {
+  background: var(--bf-vib-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: var(--bf-primary);
+}
+html.dark .page-head h2,
+html.dark .project-head h2,
+html.dark .project-bar-name {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--bf-vib-hi) 85%, #fff), var(--bf-primary) 70%, color-mix(in srgb, var(--bf-vib-deep) 70%, #fff));
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+/* 6. 表格：表头淡渐变、悬浮行左侧高亮条，数据更有层次 */
+.page-card .el-table th.el-table__cell {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bf-primary) 7%, var(--bf-card-bg)),
+    color-mix(in srgb, var(--bf-page-bg) 70%, var(--bf-card-bg))) !important;
+}
+.page-card .el-table tbody tr:hover > td.el-table__cell {
+  background: color-mix(in srgb, var(--bf-primary) 6%, var(--bf-card-bg)) !important;
+}
+.page-card .el-table tbody tr:hover > td.el-table__cell:first-child {
+  box-shadow: inset 3px 0 0 var(--bf-primary);
+}
+
+/* 7. 项目栏 / 提示条：左侧霓虹描边 */
+.project-bar {
+  border-left: 3px solid var(--bf-primary);
+  box-shadow: inset 0 0 24px color-mix(in srgb, var(--bf-primary) 5%, transparent);
+}
+
+/* 8. 登录页光晕增强：加一团紫色副光，故事节点加发光 */
+.login-page::after {
+  content: '';
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  right: 20%;
+  top: -60px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #8b5cf6 42%, transparent);
+  filter: blur(70px);
+  opacity: 0.45;
+  pointer-events: none;
+  animation: login-float 14s ease-in-out infinite;
+  animation-delay: -7s;
+}
+.story-pipeline li span {
+  background: var(--bf-vib-grad);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--bf-primary) 50%, transparent);
+}
+
+/* 9. 减少动效偏好：关掉全部炫丽动画与扫光，保留静态渐变 */
+@media (prefers-reduced-motion: reduce) {
+  .app-main::before,
+  .login-page::after { animation: none !important; }
+  .page-card .el-button--primary::after,
+  .project-head .el-button--primary::after,
+  .card-actions .el-button--primary::after,
+  .login-btn.el-button--primary::after { display: none !important; }
+}
+
+/* ==========================================================================
+   Global Style Presets（界面设计 → 视觉风格）
+   --------------------------------------------------------------------------
+   由 html[data-style] 驱动。ThemeForm 点击风格卡片后，store 会一次性套用
+   主色/深浅/圆角/侧栏，并写入 data-style；本层负责各风格的背景、材质、
+   光晕与组件质感，所有页面共享同一组变量，因此切换后全局立即生效。
+   ========================================================================== */
+
+/* 1. 极光青蓝：通透、清亮、科技感 */
+:root[data-style='aurora'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 42%, #67e8f9);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 78%, #0f172a);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 52%, var(--bf-vib-deep) 100%);
+  --bf-style-glow-a: color-mix(in srgb, var(--bf-vib-hi) 16%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-vib-deep) 12%, transparent);
+}
+:root:not(.dark)[data-style='aurora'] {
+  --bf-page-bg: #eef6ff;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #f8fbff;
+  --bf-border: #d9e8f7;
+  --bf-text: #0f172a;
+  --bf-muted: #64748b;
+  --bf-shadow: 0 10px 30px rgb(2 132 199 / 0.10), 0 2px 8px rgb(15 23 42 / 0.04);
+}
+:root.dark[data-style='aurora'] {
+  --bf-page-bg: #07111f;
+  --bf-card-bg: #0f1b2d;
+  --bf-header-bg: #0b1729;
+  --bf-border: #1e3348;
+  --bf-text: #e5e7eb;
+  --bf-muted: #93a4bb;
+  --bf-shadow: 0 14px 36px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+:root[data-style='aurora'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #0b2740 0%, #081a2c 62%, #07111f 100%);
+  --bf-sidebar-text: #d6e8f7;
+  --bf-sidebar-active-bg: color-mix(in srgb, var(--bf-primary) 78%, #0284c7);
+}
+:root[data-style='aurora'][data-sidebar='light'] {
+  --bf-sidebar-bg: #f8fbff;
+  --bf-sidebar-text: #334155;
+}
+html[data-style='aurora'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #38bdf8 44%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, var(--bf-primary) 30%, transparent), transparent 55%),
+    linear-gradient(155deg, #061827 0%, #0c2d47 42%, #071827 100%);
+}
+
+/* 2. 曜石深空：深色指挥舱，蓝紫微光，沉稳克制 */
+:root[data-style='obsidian'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 46%, #38bdf8);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 70%, #312e81);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 50%, var(--bf-vib-deep) 100%);
+  --bf-style-glow-a: color-mix(in srgb, var(--bf-vib-hi) 18%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-vib-deep) 16%, transparent);
+}
+:root:not(.dark)[data-style='obsidian'] {
+  --bf-page-bg: #f4f6fb;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #fbfcff;
+  --bf-border: #e2e8f0;
+  --bf-text: #111827;
+  --bf-muted: #64748b;
+  --bf-shadow: 0 10px 30px rgb(67 56 202 / 0.10), 0 2px 8px rgb(15 23 42 / 0.04);
+}
+:root.dark[data-style='obsidian'] {
+  --bf-page-bg: #070b14;
+  --bf-card-bg: #101827;
+  --bf-header-bg: #0b1220;
+  --bf-border: #1e293b;
+  --bf-text: #e5e7eb;
+  --bf-muted: #93a4bb;
+  --bf-shadow: 0 16px 40px rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-style='obsidian'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #0d1426 0%, #090e1a 70%, #070b14 100%);
+  --bf-sidebar-text: #cbd5e1;
+  --bf-sidebar-active-bg: color-mix(in srgb, var(--bf-primary) 72%, #312e81);
+}
+:root[data-style='obsidian'][data-sidebar='light'] {
+  --bf-sidebar-bg: #f8fafc;
+  --bf-sidebar-text: #334155;
+}
+html[data-style='obsidian'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #6366f1 42%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, #38bdf8 24%, transparent), transparent 55%),
+    linear-gradient(155deg, #05070e 0%, #0b1120 42%, #070b14 100%);
+}
+html[data-style='obsidian'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bf-primary) 86%, #312e81), color-mix(in srgb, var(--bf-primary) 54%, transparent)) !important;
+}
+
+/* 3. 墨玉青碧：玉石质感，雅致高级 */
+:root[data-style='jade'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 40%, #a7f3d0);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 74%, #052e2b);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 52%, var(--bf-vib-deep) 100%);
+  --bf-style-glow-a: color-mix(in srgb, var(--bf-vib-hi) 14%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-vib-deep) 11%, transparent);
+}
+:root:not(.dark)[data-style='jade'] {
+  --bf-page-bg: #f2f7f4;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #f7fbf8;
+  --bf-border: #d7e8df;
+  --bf-text: #14231f;
+  --bf-muted: #5f736c;
+  --bf-shadow: 0 12px 32px rgb(15 118 110 / 0.12), 0 2px 8px rgb(20 35 31 / 0.04);
+}
+:root.dark[data-style='jade'] {
+  --bf-page-bg: #071512;
+  --bf-card-bg: #0f2420;
+  --bf-header-bg: #0b1d19;
+  --bf-border: #1d3b34;
+  --bf-text: #e6f2ee;
+  --bf-muted: #92aaa3;
+  --bf-shadow: 0 16px 40px rgb(0 0 0 / 0.40), inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-style='jade'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #0d3934 0%, #082621 65%, #061a17 100%);
+  --bf-sidebar-text: #d6ebe4;
+  --bf-sidebar-active-bg: color-mix(in srgb, var(--bf-primary) 78%, #052e2b);
+}
+:root[data-style='jade'][data-sidebar='light'] {
+  --bf-sidebar-bg: #f7fbf8;
+  --bf-sidebar-text: #263b35;
+}
+html[data-style='jade'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #34d399 40%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, var(--bf-primary) 34%, transparent), transparent 55%),
+    linear-gradient(155deg, #041f1b 0%, #0b3b34 42%, #071c19 100%);
+}
+html[data-style='jade'] .login-page::after {
+  background: color-mix(in srgb, #34d399 42%, transparent);
+}
+html[data-style='jade'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, #0f766e, #047857 58%, color-mix(in srgb, #0f766e 60%, transparent)) !important;
+  box-shadow: inset 3px 0 0 #a7f3d0, 0 4px 14px rgb(15 118 110 / 0.28);
+}
+
+/* 4. 鎏金暮色：暖金灰调，商务大气 */
+:root[data-style='amber'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 46%, #fde68a);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 74%, #44403c);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 52%, var(--bf-vib-deep) 100%);
+  --bf-style-glow-a: color-mix(in srgb, var(--bf-vib-hi) 15%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-vib-deep) 10%, transparent);
+}
+:root:not(.dark)[data-style='amber'] {
+  --bf-page-bg: #f8f5f0;
+  --bf-card-bg: #fffdf9;
+  --bf-header-bg: #fbf8f2;
+  --bf-border: #eadfce;
+  --bf-text: #292524;
+  --bf-muted: #7c7166;
+  --bf-shadow: 0 12px 32px rgb(180 83 9 / 0.12), 0 2px 8px rgb(41 37 36 / 0.04);
+}
+:root.dark[data-style='amber'] {
+  --bf-page-bg: #17130f;
+  --bf-card-bg: #221c16;
+  --bf-header-bg: #1c1712;
+  --bf-border: #3b3025;
+  --bf-text: #f5f0e8;
+  --bf-muted: #b6a899;
+  --bf-shadow: 0 16px 40px rgb(0 0 0 / 0.40), inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-style='amber'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #3a2c1f 0%, #251c14 68%, #17130f 100%);
+  --bf-sidebar-text: #f0e2cf;
+  --bf-sidebar-active-bg: color-mix(in srgb, var(--bf-primary) 76%, #44403c);
+}
+:root[data-style='amber'][data-sidebar='light'] {
+  --bf-sidebar-bg: #fbf8f2;
+  --bf-sidebar-text: #4b3f32;
+}
+html[data-style='amber'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #f59e0b 40%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, #b45309 32%, transparent), transparent 55%),
+    linear-gradient(155deg, #1c140e 0%, #3a2c1f 42%, #17130f 100%);
+}
+html[data-style='amber'] .login-page::after {
+  background: color-mix(in srgb, #fbbf24 40%, transparent);
+}
+html[data-style='amber'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, #b45309, #92400e 58%, color-mix(in srgb, #b45309 58%, transparent)) !important;
+  box-shadow: inset 3px 0 0 #fde68a, 0 4px 14px rgb(180 83 9 / 0.30);
+}
+
+/* 5. 星河紫夜：紫粉霓虹，炫丽未来 */
+:root[data-style='nebula'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 42%, #f472b6);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 68%, #22d3ee);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 48%, var(--bf-vib-deep) 100%);
+  --bf-style-glow-a: color-mix(in srgb, var(--bf-vib-hi) 20%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-vib-deep) 17%, transparent);
+}
+:root:not(.dark)[data-style='nebula'] {
+  --bf-page-bg: #f7f4ff;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #fbf9ff;
+  --bf-border: #e6ddf7;
+  --bf-text: #1f1235;
+  --bf-muted: #71658a;
+  --bf-shadow: 0 12px 34px rgb(124 58 237 / 0.16), 0 2px 8px rgb(31 18 53 / 0.04);
+}
+:root.dark[data-style='nebula'] {
+  --bf-page-bg: #0b0718;
+  --bf-card-bg: #151029;
+  --bf-header-bg: #100c20;
+  --bf-border: #2d2350;
+  --bf-text: #f3e8ff;
+  --bf-muted: #b8a8d9;
+  --bf-shadow: 0 18px 44px rgb(0 0 0 / 0.46), inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+:root[data-style='nebula'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #241348 0%, #160c2d 66%, #0b0718 100%);
+  --bf-sidebar-text: #e6dcff;
+  --bf-sidebar-active-bg: color-mix(in srgb, var(--bf-primary) 72%, #be185d);
+}
+:root[data-style='nebula'][data-sidebar='light'] {
+  --bf-sidebar-bg: #fbf9ff;
+  --bf-sidebar-text: #3f3357;
+}
+html[data-style='nebula'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #d946ef 46%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, #22d3ee 30%, transparent), transparent 55%),
+    linear-gradient(155deg, #13061f 0%, #2a0f49 42%, #0b0718 100%);
+}
+html[data-style='nebula'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, #a21caf, #7c3aed 55%, color-mix(in srgb, #22d3ee 42%, transparent)) !important;
+  box-shadow: inset 3px 0 0 #f0abfc, 0 4px 18px rgb(192 38 211 / 0.36);
+}
+
+/* 6. 云白极简：纯净留白，专注高效 */
+:root[data-style='minimal'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 55%, #cbd5e1);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 78%, #1e293b);
+  --bf-vib-grad: linear-gradient(135deg, var(--bf-vib-hi) 0%, var(--bf-primary) 56%, var(--bf-vib-deep) 100%);
+  --bf-style-glow-a: color-mix(in srgb, var(--bf-primary) 8%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-primary) 6%, transparent);
+}
+:root:not(.dark)[data-style='minimal'] {
+  --bf-page-bg: #f6f8fb;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #ffffff;
+  --bf-border: #e5eaf1;
+  --bf-text: #111827;
+  --bf-muted: #64748b;
+  --bf-shadow: 0 8px 24px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.03);
+}
+:root.dark[data-style='minimal'] {
+  --bf-page-bg: #0b1120;
+  --bf-card-bg: #111827;
+  --bf-header-bg: #111827;
+  --bf-border: #253044;
+  --bf-text: #e5e7eb;
+  --bf-muted: #94a3b8;
+  --bf-shadow: 0 12px 30px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.04);
+}
+:root[data-style='minimal'][data-sidebar='dark'] {
+  --bf-sidebar-bg: #111827;
+  --bf-sidebar-text: #cbd5e1;
+  --bf-sidebar-active-bg: var(--bf-primary);
+}
+:root[data-style='minimal'][data-sidebar='light'] {
+  --bf-sidebar-bg: #ffffff;
+  --bf-sidebar-text: #334155;
+}
+html[data-style='minimal'] .login-page {
+  background:
+    radial-gradient(ellipse 80% 60% at 10% -10%, color-mix(in srgb, var(--bf-primary) 28%, transparent), transparent 58%),
+    linear-gradient(155deg, #0f172a 0%, #1e293b 46%, #0b1120 100%);
+}
+html[data-style='minimal'] .app-main::before {
+  opacity: 0.35;
+}
+html[data-style='minimal'] .page-card {
+  box-shadow: var(--bf-shadow);
+}
+html[data-style='minimal'] .el-button--primary {
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--bf-primary) 20%, transparent) !important;
+}
+
+/* 风格共用：背景光晕、卡片描边、表格层次跟随 data-style 变量 */
+html[data-style] .app-main::before {
+  background:
+    radial-gradient(42vw 34vw at 88% -8%, var(--bf-style-glow-a), transparent 62%),
+    radial-gradient(38vw 32vw at -6% 108%, var(--bf-style-glow-b), transparent 60%);
+}
+html.dark[data-style] .app-main::before {
+  background:
+    radial-gradient(46vw 36vw at 88% -8%, color-mix(in srgb, var(--bf-vib-hi) 23%, transparent), transparent 62%),
+    radial-gradient(42vw 34vw at -6% 108%, color-mix(in srgb, var(--bf-vib-deep) 20%, transparent), transparent 60%);
+}
+html[data-style] .page-card {
+  border-color: color-mix(in srgb, var(--bf-primary) 13%, var(--bf-border));
+}
+html[data-style] .page-card .el-table th.el-table__cell {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bf-vib-hi) 8%, var(--bf-card-bg)),
+    color-mix(in srgb, var(--bf-page-bg) 72%, var(--bf-card-bg))) !important;
+}
+html[data-style] .page-card .el-table tbody tr:hover > td.el-table__cell:first-child {
+  box-shadow: inset 3px 0 0 var(--bf-vib-hi);
+}
+html[data-style] .project-bar {
+  border-left-color: var(--bf-vib-hi);
+}
+html[data-style] .stat-card::before {
+  background: linear-gradient(90deg, var(--bf-vib-hi), var(--bf-primary), var(--bf-vib-deep));
+}
+
+/* 7. 新春红金：中国红 × 鎏金，喜庆但不刺眼 */
+:root[data-style='spring'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 38%, #fbbf24);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 72%, #7f1d1d);
+  --bf-vib-grad: linear-gradient(135deg, #fbbf24 0%, var(--bf-primary) 48%, #7f1d1d 100%);
+  --bf-style-glow-a: color-mix(in srgb, #fbbf24 18%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-primary) 14%, transparent);
+}
+:root:not(.dark)[data-style='spring'] {
+  --bf-page-bg: #fff8f1;
+  --bf-card-bg: #fffdf8;
+  --bf-header-bg: #fffaf3;
+  --bf-border: #f0d9c2;
+  --bf-text: #3f1d16;
+  --bf-muted: #8a6a5b;
+  --bf-shadow: 0 14px 36px rgb(185 28 28 / 0.12), 0 2px 8px rgb(67 29 22 / 0.05);
+}
+:root.dark[data-style='spring'] {
+  --bf-page-bg: #170b0b;
+  --bf-card-bg: #231313;
+  --bf-header-bg: #1d0f0f;
+  --bf-border: #4a2420;
+  --bf-text: #fff1e8;
+  --bf-muted: #d0a79a;
+  --bf-shadow: 0 18px 44px rgb(0 0 0 / 0.46), inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-style='spring'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #7f1d1d 0%, #4c1010 62%, #2a0909 100%);
+  --bf-sidebar-text: #ffe8d5;
+  --bf-sidebar-active-bg: color-mix(in srgb, #dc2626 76%, #fbbf24);
+}
+:root[data-style='spring'][data-sidebar='light'] {
+  --bf-sidebar-bg: #fffaf3;
+  --bf-sidebar-text: #5b2a20;
+}
+html[data-style='spring'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #dc2626 46%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, #fbbf24 36%, transparent), transparent 55%),
+    linear-gradient(155deg, #2a0909 0%, #7f1d1d 42%, #b91c1c 100%);
+}
+html[data-style='spring'] .login-page::after {
+  background: color-mix(in srgb, #fbbf24 48%, transparent);
+}
+html[data-style='spring'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, #dc2626, #b91c1c 55%, color-mix(in srgb, #fbbf24 62%, transparent)) !important;
+  box-shadow: inset 3px 0 0 #fde68a, 0 4px 16px rgb(220 38 38 / 0.32);
+}
+html[data-style='spring'] .page-card {
+  box-shadow: var(--bf-shadow), inset 0 1px 0 rgb(255 251 243 / 0.78);
+}
+html[data-style='spring'] .stat-card::before {
+  background: linear-gradient(90deg, #fbbf24, #dc2626, #7f1d1d);
+}
+
+/* 8. 烟花夜色：深蓝夜幕 × 烟花霓虹，节庆大屏感 */
+:root[data-style='fireworks'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 42%, #fbbf24);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 48%, #22d3ee);
+  --bf-vib-grad: linear-gradient(135deg, #fbbf24 0%, #f43f5e 36%, var(--bf-primary) 64%, #22d3ee 100%);
+  --bf-style-glow-a: color-mix(in srgb, #f43f5e 20%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, #22d3ee 18%, transparent);
+}
+:root:not(.dark)[data-style='fireworks'] {
+  --bf-page-bg: #f7f6fb;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #fbfaff;
+  --bf-border: #e4e0ee;
+  --bf-text: #211a2e;
+  --bf-muted: #756b87;
+  --bf-shadow: 0 14px 36px rgb(190 18 60 / 0.14), 0 2px 8px rgb(33 26 46 / 0.04);
+}
+:root.dark[data-style='fireworks'] {
+  --bf-page-bg: #080b1a;
+  --bf-card-bg: #12162b;
+  --bf-header-bg: #0d1226;
+  --bf-border: #2b3050;
+  --bf-text: #f5f0ff;
+  --bf-muted: #b3aecb;
+  --bf-shadow: 0 20px 48px rgb(0 0 0 / 0.50), inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+:root[data-style='fireworks'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #1e1b4b 0%, #11132f 62%, #080b1a 100%);
+  --bf-sidebar-text: #e8e3ff;
+  --bf-sidebar-active-bg: color-mix(in srgb, #be123c 70%, #7c3aed);
+}
+:root[data-style='fireworks'][data-sidebar='light'] {
+  --bf-sidebar-bg: #fbfaff;
+  --bf-sidebar-text: #3d3455;
+}
+html[data-style='fireworks'] .app-main::before {
+  background:
+    radial-gradient(38vw 30vw at 86% -6%, color-mix(in srgb, #fbbf24 24%, transparent), transparent 60%),
+    radial-gradient(40vw 32vw at 92% 82%, color-mix(in srgb, #f43f5e 22%, transparent), transparent 60%),
+    radial-gradient(36vw 32vw at -6% 105%, color-mix(in srgb, #22d3ee 20%, transparent), transparent 60%);
+}
+html[data-style='fireworks'] .login-page {
+  background:
+    radial-gradient(ellipse 70% 55% at 82% 8%, color-mix(in srgb, #fbbf24 44%, transparent), transparent 58%),
+    radial-gradient(ellipse 75% 60% at 12% 94%, color-mix(in srgb, #22d3ee 34%, transparent), transparent 58%),
+    linear-gradient(155deg, #080b1a 0%, #1e1b4b 46%, #090d20 100%);
+}
+html[data-style='fireworks'] .login-page::after {
+  background: color-mix(in srgb, #f43f5e 46%, transparent);
+}
+html[data-style='fireworks'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, #be123c, #7c3aed 58%, color-mix(in srgb, #fbbf24 58%, transparent)) !important;
+  box-shadow: inset 3px 0 0 #fde68a, 0 4px 18px rgb(190 18 60 / 0.34);
+}
+html[data-style='fireworks'] .stat-card::before {
+  background: linear-gradient(90deg, #fbbf24, #f43f5e, #7c3aed 62%, #22d3ee);
+}
+
+/* 9. 瑞雪梅香：冷雪青白 × 梅红点缀，清雅年味 */
+:root[data-style='plum'] {
+  --bf-vib-hi: color-mix(in srgb, var(--bf-primary) 32%, #e0f2fe);
+  --bf-vib-deep: color-mix(in srgb, var(--bf-primary) 70%, #7f1d1d);
+  --bf-vib-grad: linear-gradient(135deg, #e0f2fe 0%, var(--bf-primary) 58%, #7f1d1d 100%);
+  --bf-style-glow-a: color-mix(in srgb, #bae6fd 18%, transparent);
+  --bf-style-glow-b: color-mix(in srgb, var(--bf-primary) 12%, transparent);
+}
+:root:not(.dark)[data-style='plum'] {
+  --bf-page-bg: #f3f8fb;
+  --bf-card-bg: #ffffff;
+  --bf-header-bg: #f8fcff;
+  --bf-border: #d7e6ef;
+  --bf-text: #1c2b33;
+  --bf-muted: #667b87;
+  --bf-shadow: 0 12px 32px rgb(190 18 60 / 0.10), 0 2px 8px rgb(28 43 51 / 0.04);
+}
+:root.dark[data-style='plum'] {
+  --bf-page-bg: #08131a;
+  --bf-card-bg: #101f27;
+  --bf-header-bg: #0c1a22;
+  --bf-border: #243c48;
+  --bf-text: #eaf4f7;
+  --bf-muted: #9db2bd;
+  --bf-shadow: 0 16px 40px rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-style='plum'][data-sidebar='dark'] {
+  --bf-sidebar-bg: linear-gradient(180deg, #183847 0%, #102834 64%, #08131a 100%);
+  --bf-sidebar-text: #d6eaf2;
+  --bf-sidebar-active-bg: color-mix(in srgb, #be123c 72%, #0f766e);
+}
+:root[data-style='plum'][data-sidebar='light'] {
+  --bf-sidebar-bg: #ffffff;
+  --bf-sidebar-text: #334155;
+}
+html[data-style='plum'] .login-page {
+  background:
+    radial-gradient(ellipse 90% 70% at 10% -10%, color-mix(in srgb, #7dd3fc 38%, transparent), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 95% 90%, color-mix(in srgb, #be123c 36%, transparent), transparent 55%),
+    linear-gradient(155deg, #08131a 0%, #183847 42%, #0b1d27 100%);
+}
+html[data-style='plum'] .login-page::after {
+  background: color-mix(in srgb, #be123c 42%, transparent);
+}
+html[data-style='plum'] .app-menu .el-menu-item.is-active {
+  background: linear-gradient(90deg, #be123c, #9f1239 56%, color-mix(in srgb, #e0f2fe 48%, transparent)) !important;
+  box-shadow: inset 3px 0 0 #fecdd3, 0 4px 16px rgb(190 18 60 / 0.26);
+}
+html[data-style='plum'] .stat-card::before {
+  background: linear-gradient(90deg, #e0f2fe, #be123c, #7f1d1d);
+}
+
+/* 全局抽屉：AI 对话等所有 el-drawer 跟随当前视觉风格 */
+.el-drawer {
+  --el-drawer-bg-color: var(--bf-card-bg);
+  background: var(--bf-card-bg);
+  color: var(--bf-text);
+}
+.el-drawer__header {
+  margin-bottom: 0;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--bf-border);
+  color: var(--bf-text);
+}
+.el-drawer__header .el-drawer__close-btn {
+  color: var(--bf-muted);
+}
+.el-drawer__body {
+  padding: 16px 20px;
+  background: var(--bf-card-bg);
+  color: var(--bf-text);
+}
+.el-drawer__footer {
+  border-top: 1px solid var(--bf-border);
+  padding: 14px 20px;
+  background: color-mix(in srgb, var(--bf-card-bg) 92%, var(--bf-page-bg));
+}
+.el-drawer .el-textarea__inner {
+  color: var(--bf-text);
+  background: color-mix(in srgb, var(--bf-card-bg) 92%, var(--bf-page-bg));
+  border-color: var(--bf-border);
+  box-shadow: 0 0 0 1px var(--bf-border) inset;
+}
+.el-drawer .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--bf-primary) inset;
+}

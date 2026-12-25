@@ -1,4 +1,4 @@
-import type { AutoFixResult, BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
+import type { AutoFixResult, BatchFixResult, BugItem, BugStats, ChatResponse, CodexDispatchPlan, CodexDispatchRequest, CodexDispatchResult, FixBatch, FixChatMessage, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
 import http from '../http'
 import { pageUsers } from '../system'
 import * as mock from './mock'
@@ -81,6 +81,137 @@ export function autoFixBug(bugId: number, acceptance: string[] = []): Promise<R<
     })
   }
   return http.post('/tasks/auto-fix', { bugId, acceptance }, { timeout: 600000 })
+}
+
+/** 批量修复：一次提交多个缺陷，后台串行执行，返回批次供轮询进度 */
+export function batchFixBug(bugIds: number[], acceptance: string[] = [], name = ''): Promise<R<BatchFixResult>> {
+  if (USE_MOCK) {
+    return Promise.resolve({
+      code: 0,
+      message: 'ok',
+      data: {
+        batch: {
+          id: Date.now(), name: name || '批量修复（Mock）', status: 'COMPLETED',
+          total: bugIds.length, processed: bugIds.length, succeeded: bugIds.length,
+          failed: 0, skipped: 0, createdAt: new Date().toISOString()
+        },
+        items: bugIds.map((bugId, i) => ({
+          id: i + 1, batchId: 0, bugId, bugTitle: `缺陷 #${bugId}`, status: 'SUCCESS',
+          taskId: 900 + i, message: 'Mock 模式：批量修复完成', createdAt: new Date().toISOString()
+        }))
+      }
+    })
+  }
+  return http.post('/tasks/batch-fix', { bugIds, acceptance, name })
+}
+
+/** 批量修复批次详情（轮询进度） */
+export function getBatchFix(batchId: number): Promise<R<BatchFixResult>> {
+  return USE_MOCK
+    ? batchFixBug([], [], '').then(r => r)
+    : http.get(`/tasks/batch-fix/${batchId}`)
+}
+
+/** 批量修复批次列表 */
+export function listBatchFix(): Promise<R<FixBatch[]>> {
+  return USE_MOCK
+    ? Promise.resolve({ code: 0, message: 'ok', data: [] })
+    : http.get('/tasks/batch-fix')
+}
+
+/** 取消批量修复 */
+export function cancelBatchFix(batchId: number): Promise<R<void>> {
+  return (USE_MOCK
+    ? Promise.resolve({ code: 0, message: 'ok', data: null })
+    : http.post(`/tasks/batch-fix/${batchId}/cancel`)) as Promise<R<void>>
+}
+
+/** Codex 按模块分批派单（手动按钮 / 定时任务共用） */
+export function createCodexDispatch(req: CodexDispatchRequest = {}): Promise<R<CodexDispatchResult>> {
+  return USE_MOCK
+    ? Promise.resolve({
+        code: 0,
+        message: 'ok',
+        data: {
+          plan: {
+            id: Date.now(), name: req.name || 'Codex 派单（Mock）', triggerType: 'MANUAL',
+            status: 'COMPLETED', summary: 'Mock 模式：按模块分批', batchCount: 1,
+            total: 0, processed: 0, succeeded: 0, failed: 0, skipped: 0
+          },
+          items: []
+        }
+      })
+    : http.post('/codex-dispatch', req)
+}
+
+/** 派单计划详情（轮询进度） */
+export function getCodexDispatch(planId: number): Promise<R<CodexDispatchResult>> {
+  return USE_MOCK
+    ? createCodexDispatch()
+    : http.get(`/codex-dispatch/${planId}`)
+}
+
+/** 派单计划列表 */
+export function listCodexDispatch(): Promise<R<CodexDispatchPlan[]>> {
+  return USE_MOCK
+    ? Promise.resolve({ code: 0, message: 'ok', data: [] })
+    : http.get('/codex-dispatch')
+}
+
+/** 手动启动“仅生成计划”的待执行项 */
+export function executeCodexDispatch(planId: number, acceptance = ''): Promise<R<CodexDispatchResult>> {
+  return USE_MOCK
+    ? createCodexDispatch()
+    : http.post(`/codex-dispatch/${planId}/execute`, { acceptance })
+}
+
+/** 当前可派单缺陷标题中的业务模块分组（供按标题选择） */
+export function getCodexTitleGroups(level = 0): Promise<R<{ name: string; count: number }[]>> {
+  return USE_MOCK
+    ? Promise.resolve({ code: 0, message: 'ok', data: [] })
+    : http.get(`/codex-dispatch/title-groups?level=${level}`)
+}
+
+/** 取消执行中的派单计划 */
+export function cancelCodexDispatch(planId: number): Promise<R<void>> {
+  return (USE_MOCK
+    ? Promise.resolve({ code: 0, message: 'ok', data: null })
+    : http.post(`/codex-dispatch/${planId}/cancel`)) as Promise<R<void>>
+}
+
+/** 对话历史：查看某次修复中 AI 改了什么、如何改 */
+export function getChatHistory(taskId: number): Promise<R<FixChatMessage[]>> {
+  if (USE_MOCK) {
+    return Promise.resolve({
+      code: 0,
+      message: 'ok',
+      data: [
+        { id: 1, taskId, role: 'SYSTEM' as const, content: '已创建 AI 对话会话，可在下方输入框继续补充修改条件。', createdAt: new Date().toISOString() },
+        { id: 2, taskId, role: 'USER' as const, content: '修复缺陷 #103：支付回调重复通知导致重复入账', createdAt: new Date().toISOString() },
+        { id: 3, taskId, role: 'ASSISTANT' as const, content: '已为支付回调增加幂等校验，使用回调单号作为唯一键避免重复入账，并补充并发测试。', changedFiles: 'src/main/java/PayCallback.java, src/test/java/PayCallbackTest.java', execSucceeded: true, createdAt: new Date().toISOString() }
+      ]
+    })
+  }
+  return http.get(`/tasks/${taskId}/chat`)
+}
+
+/** 对话追问：在同一 Cursor 会话中追加修改条件 */
+export function sendChat(taskId: number, message: string): Promise<R<ChatResponse>> {
+  if (USE_MOCK) {
+    return Promise.resolve({
+      code: 0,
+      message: 'ok',
+      data: {
+        taskId,
+        content: '已收到补充要求，Mock 模式下未执行真实修改。',
+        changedFiles: '',
+        execSucceeded: true,
+        chatId: `mock-chat-${taskId}`,
+        durationMs: 1000
+      }
+    })
+  }
+  return http.post(`/tasks/${taskId}/chat`, { message }, { timeout: 600000 })
 }
 
 /** 复核结果不对时基于原任务重新修改：新建返工任务、带上复核意见、保留历史任务 */

@@ -57,6 +57,16 @@
 
     <div class="toolbar">
       <el-button :loading="syncing" @click="sync">手动同步禅道</el-button>
+      <el-button
+        type="warning"
+        :disabled="!selectedBugs.length || batchRunning"
+        :loading="batchStarting"
+        @click="openBatchFix"
+      >批量修复{{ selectedBugs.length ? `（${selectedBugs.length}）` : '' }}</el-button>
+      <el-button type="primary" :loading="dispatchStarting" @click="openDispatchDialog">Codex 分配任务</el-button>
+      <span v-if="selectedBugs.length" class="toolbar-tip">已选 {{ selectedBugs.length }} 条缺陷</span>
+      <el-button v-if="lastBatchId" link type="primary" @click="openBatchProgress(lastBatchId!)">查看上次批量进度</el-button>
+      <el-button v-if="lastDispatchId" link type="primary" @click="openDispatchProgress(lastDispatchId!)">查看上次派单计划</el-button>
     </div>
 
     <el-alert
@@ -78,8 +88,11 @@
       :stripe="settings.striped"
       :border="settings.border"
       :size="settings.size"
+      row-key="id"
+      @selection-change="onSelectionChange"
       style="width: 100%"
     >
+      <el-table-column type="selection" width="46" reserve-selection />
       <el-table-column v-if="settings.showIndex" type="index" label="#" width="60" />
       <template v-for="column in columns" :key="column.key">
         <el-table-column v-if="column.key === 'id'" :label="column.label" :width="column.width">
@@ -116,7 +129,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" fixed="right">
+        <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button
               link type="warning"
@@ -194,18 +207,28 @@
           :closable="false"
           show-icon
         >
-          <template #default>
-            <div>任务 #{{ autoFixResult.task.id }} · 分支 {{ autoFixResult.branch || autoFixResult.task.workBranch }}</div>
-            <div v-if="autoFixResult.changedFiles">变更文件：{{ autoFixResult.changedFiles }}</div>
-            <div v-if="autoFixResult.result?.testSummary">修复说明：{{ autoFixResult.result.testSummary }}</div>
-            <div v-if="autoFixResult.result?.errorMessage">原因：{{ autoFixResult.result.errorMessage }}</div>
-          </template>
-        </el-alert>
+      <template #default>
+        <div>任务 #{{ autoFixResult.task.id }} · 分支 {{ autoFixResult.branch || autoFixResult.task.workBranch }}</div>
+        <div v-if="autoFixResult.changedFiles">变更文件：{{ autoFixResult.changedFiles }}</div>
+        <div v-if="autoFixResult.result?.testSummary">修复说明：{{ autoFixResult.result.testSummary }}</div>
+        <div v-if="autoFixResult.result?.errorMessage">原因：{{ autoFixResult.result.errorMessage }}</div>
+        <div style="margin-top: 8px">
+          <el-button link type="primary" @click="openChat(autoFixResult!.task.id, autoFixResult!.chatId)">
+            打开 AI 对话窗口，继续补充修改要求
+          </el-button>
+        </div>
+      </template>
+    </el-alert>
         <h4>关联修复任务</h4>
         <el-timeline v-if="bugTasks.length">
           <el-timeline-item v-for="t in bugTasks" :key="t.id" :timestamp="t.createdAt || ''" placement="top">
             <el-tag size="small" :type="statusType(t.status)">{{ statusLabel(t.status) }}</el-tag>
             <span style="margin-left: 8px">任务 #{{ t.id }} · {{ t.workBranch }}</span>
+            <el-button
+              link type="primary"
+              style="margin-left: 8px"
+              @click="openChat(t.id, t.chatId)"
+            >对话</el-button>
             <el-button
               v-if="['REVIEWING', 'FAILED', 'PENDING'].includes(t.status)"
               link type="warning"
@@ -271,24 +294,247 @@
         <el-button type="warning" :loading="reworkingTaskId !== null" @click="submitRework">开始重新修改</el-button>
       </template>
     </el-dialog>
+
+    <!-- 批量修复确认弹窗 -->
+    <el-dialog v-model="batchDialogVisible" title="批量修复" width="640px">
+      <el-alert type="info" :closable="false" show-icon
+        title="选中缺陷将加入同一批次，由 Cursor 在后台逐个串行修改本地工作副本；同一时刻只修复一个，避免并发写冲突。" />
+      <div class="batch-selected">
+        <div class="batch-selected-title">待修复缺陷（{{ selectedBugs.length }}）</div>
+        <div class="batch-selected-list">
+          <div v-for="bug in selectedBugs" :key="bug.id" class="batch-selected-item">
+            <span class="batch-bug-id">#{{ bug.id }}</span>
+            <span class="batch-bug-title">{{ bug.title }}</span>
+          </div>
+        </div>
+      </div>
+      <el-form label-width="90px" style="margin-top: 14px">
+        <el-form-item label="统一验收标准">
+          <el-input
+            v-model="batchAcceptance"
+            type="textarea"
+            :rows="3"
+            placeholder="可选；每行一条，将作为本批次所有缺陷的补充要求，例如：修复空指针并补充单元测试"
+          />
+        </el-form-item>
+        <el-form-item label="批次名称">
+          <el-input v-model="batchName" placeholder="可选；留空自动生成" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchDialogVisible = false">取消</el-button>
+        <el-button type="warning" :loading="batchStarting" @click="submitBatchFix">开始批量修复</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 批量修复进度抽屉 -->
+    <el-drawer v-model="batchProgressVisible" size="720px">
+      <template #header>
+        <div class="batch-progress-header">
+          <span class="batch-progress-title">批量修复进度</span>
+          <el-tag v-if="batchDetail" size="small" :type="batchStatusTag(batchDetail.batch.status)" effect="plain">
+            {{ batchStatusLabel(batchDetail.batch.status) }}
+          </el-tag>
+          <el-tag v-if="lastBatchId" size="small" type="info" effect="plain">批次 #{{ lastBatchId }}</el-tag>
+        </div>
+      </template>
+      <div v-if="batchDetail" class="batch-progress-body">
+        <el-progress
+          :percentage="batchPercent()"
+          :status="batchDetail.batch.status === 'COMPLETED' ? 'success' : undefined"
+          :stroke-width="18"
+          text-inside
+        />
+        <div class="batch-stat-row">
+          <span>总数 {{ batchDetail.batch.total }}</span>
+          <span class="batch-stat ok">成功 {{ batchDetail.batch.succeeded }}</span>
+          <span class="batch-stat bad">失败 {{ batchDetail.batch.failed }}</span>
+          <span class="batch-stat skip">跳过 {{ batchDetail.batch.skipped }}</span>
+        </div>
+        <el-alert
+          v-if="batchDetail.batch.status === 'RUNNING'"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="batchDetail.batch.currentBugTitle
+            ? `正在修复：#${batchDetail.batch.currentBugId} ${batchDetail.batch.currentBugTitle}`
+            : '正在准备执行…'"
+        />
+        <div class="batch-items">
+          <div v-for="item in batchDetail.items" :key="item.id" class="batch-item" :class="item.status.toLowerCase()">
+            <div class="batch-item-head">
+              <el-tag size="small" :type="itemStatusTag(item.status)" effect="plain">{{ itemStatusLabel(item.status) }}</el-tag>
+              <span class="batch-item-bug">#{{ item.bugId }} {{ item.bugTitle }}</span>
+            </div>
+            <div v-if="item.message" class="batch-item-msg">{{ item.message }}</div>
+            <div v-if="item.changedFiles" class="batch-item-files">变更文件：{{ item.changedFiles }}</div>
+            <div class="batch-item-actions">
+              <el-button
+                v-if="item.taskId"
+                link type="primary"
+                @click="openChat(item.taskId!, item.chatId || undefined)"
+              >查看 AI 对话</el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="batch-empty">
+        <el-empty description="暂无批次数据" :image-size="60" />
+      </div>
+      <template #footer>
+        <el-button
+          v-if="batchDetail && batchDetail.batch.status === 'RUNNING'"
+          type="danger"
+          @click="cancelBatch"
+        >取消批次</el-button>
+        <el-button @click="batchProgressVisible = false">关闭</el-button>
+        <el-button type="primary" @click="refreshBatch">刷新进度</el-button>
+      </template>
+    </el-drawer>
+
+    <!-- Codex 按标题/模块分批派单配置弹窗 -->
+    <el-dialog v-model="dispatchDialogVisible" title="Codex 分配任务" width="680px">
+      <el-alert type="info" :closable="false" show-icon
+        title="可按缺陷标题指定修复范围（如「学协会管理」「成果库」），Codex 根据标题【】内的业务模块分批并给出理由，再由 Cursor 按批次串行修改本地工作副本。" />
+      <el-form label-width="120px" style="margin-top: 14px">
+        <el-form-item label="标题关键词">
+          <el-select
+            v-model="dispatchTitleKeywords"
+            multiple filterable allow-create default-first-option
+            collapse-tags collapse-tags-tooltip
+            placeholder="选择标题中的业务模块，或直接输入关键词；输入 !词 可排除"
+            style="width: 100%"
+          >
+            <el-option v-for="g in titleGroups" :key="g.name" :label="`${g.name}（${g.count}）`" :value="g.name" />
+          </el-select>
+          <div class="toolbar-tip">留空表示不限标题；多个关键词取并集，可与下方「分配模块」叠加筛选</div>
+        </el-form-item>
+        <el-form-item label="按标题业务模块分批">
+          <el-switch v-model="dispatchGroupByTitle" />
+          <span class="toolbar-tip" style="margin-left: 10px">开启后按标题【】内的业务模块分组，不再把所有缺陷挤在一个项目模块里</span>
+        </el-form-item>
+        <el-form-item v-if="dispatchGroupByTitle" label="标题分组层级">
+          <el-select v-model="dispatchTitleLevel" style="width: 100%">
+            <el-option :value="0" label="完整路径（如 学术交流管理 / 学协会管理 / 缴费管理）" />
+            <el-option :value="1" label="仅一级模块（如 学术交流管理）" />
+            <el-option :value="2" label="前两级（如 学术交流管理 / 学协会管理）" />
+            <el-option :value="3" label="前三级" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="分配模块">
+          <el-select v-model="dispatchModuleIds" multiple clearable placeholder="留空表示全部已配置本地工作副本的模块" style="width: 100%">
+            <el-option v-for="m in modules" :key="m.id" :label="m.name" :value="m.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="统一验收标准">
+          <el-input v-model="dispatchAcceptance" type="textarea" :rows="3"
+            placeholder="可选；每行一条，将作为本计划所有缺陷的补充要求" />
+        </el-form-item>
+        <el-form-item label="计划名称">
+          <el-input v-model="dispatchName" placeholder="可选；留空自动生成" />
+        </el-form-item>
+        <el-form-item label="分配后立即执行">
+          <el-switch v-model="dispatchAutoExecute" />
+          <span class="toolbar-tip" style="margin-left: 10px">关闭则只生成分批计划，稍后可手动启动</span>
+        </el-form-item>
+      </el-form>
+      <el-alert type="success" :closable="false" show-icon
+        title='定时任务同样支持：在「系统管理 → 定时任务」选择 codexDispatchJob，参数可填 {"titleKeywords":"学协会管理","titleLevel":2}。' />
+      <template #footer>
+        <el-button @click="dispatchDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="dispatchStarting" @click="submitDispatch">生成派单计划</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- Codex 派单进度抽屉 -->
+    <el-drawer v-model="dispatchProgressVisible" size="760px">
+      <template #header>
+        <div class="batch-progress-header">
+          <span class="batch-progress-title">Codex 按模块派单计划</span>
+          <el-tag v-if="dispatchDetail" size="small" :type="dispatchStatusTag(dispatchDetail.plan.status)" effect="plain">
+            {{ dispatchStatusLabel(dispatchDetail.plan.status) }}
+          </el-tag>
+          <el-tag v-if="lastDispatchId" size="small" type="info" effect="plain">计划 #{{ lastDispatchId }}</el-tag>
+        </div>
+      </template>
+      <div v-if="dispatchDetail" class="batch-progress-body">
+        <el-alert v-if="dispatchDetail.plan.summary" type="info" :closable="false" show-icon
+          :title="`Codex 分配说明：${dispatchDetail.plan.summary}`" />
+        <el-progress
+          :percentage="dispatchPercent()"
+          :status="dispatchDetail.plan.status === 'COMPLETED' ? 'success' : undefined"
+          :stroke-width="18"
+          text-inside
+        />
+        <div class="batch-stat-row">
+          <span>总数 {{ dispatchDetail.plan.total }}</span>
+          <span class="batch-stat ok">成功 {{ dispatchDetail.plan.succeeded }}</span>
+          <span class="batch-stat bad">失败 {{ dispatchDetail.plan.failed }}</span>
+          <span class="batch-stat skip">跳过 {{ dispatchDetail.plan.skipped }}</span>
+          <span>批次 {{ dispatchDetail.plan.batchCount }}</span>
+        </div>
+        <div v-for="group in dispatchGroups()" :key="group.batchNo" class="dispatch-group">
+          <div class="dispatch-group-head">
+            <el-tag size="small" type="primary" effect="plain">第 {{ group.batchNo }} 批</el-tag>
+            <span class="dispatch-group-module">{{ group.titleGroup || group.moduleName }}</span>
+            <span class="dispatch-group-reason">{{ group.reason }}</span>
+          </div>
+          <div v-for="item in group.items" :key="item.id" class="batch-item" :class="item.status.toLowerCase()">
+            <div class="batch-item-head">
+              <el-tag size="small" :type="itemStatusTag(item.status)" effect="plain">{{ itemStatusLabel(item.status) }}</el-tag>
+              <span class="batch-item-bug">#{{ item.bugId }} {{ item.bugTitle }}</span>
+            </div>
+            <div v-if="item.message" class="batch-item-msg">{{ item.message }}</div>
+            <div v-if="item.changedFiles" class="batch-item-files">变更文件：{{ item.changedFiles }}</div>
+            <div class="batch-item-actions">
+              <el-button v-if="item.taskId" link type="primary" @click="openChat(item.taskId!, item.chatId || undefined)">
+                查看 AI 对话
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="batch-empty">
+        <el-empty description="暂无派单计划" :image-size="60" />
+      </div>
+      <template #footer>
+        <el-button
+          v-if="dispatchDetail && dispatchDetail.plan.status === 'RUNNING'"
+          type="danger"
+          @click="cancelDispatch"
+        >取消计划</el-button>
+        <el-button
+          v-if="dispatchDetail && dispatchDetail.plan.status === 'COMPLETED' && dispatchHasPending()"
+          type="primary"
+          @click="runPendingDispatch"
+        >执行待办分配</el-button>
+        <el-button @click="dispatchProgressVisible = false">关闭</el-button>
+        <el-button @click="refreshDispatch">刷新进度</el-button>
+      </template>
+    </el-drawer>
+
+    <AiChatDrawer ref="chatDrawerRef" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import {
   getBugs, getBugStats, getBugTasks, getModules,
-  createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi, runSync
+  createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi, runSync,
+  batchFixBug, getBatchFix, cancelBatchFix,
+  createCodexDispatch, getCodexDispatch, getCodexTitleGroups, cancelCodexDispatch, executeCodexDispatch
 } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
+import AiChatDrawer from '../../../components/AiChatDrawer.vue'
 import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import { userState } from '../../../store/user'
-import type { AutoFixResult, BugItem, BugStats, FixTask, ProjectModule } from '../../../types'
+import type { AutoFixResult, BatchFixResult, BugItem, BugStats, CodexDispatchItem, CodexDispatchResult, FixTask, ProjectModule } from '../../../types'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('bugs')
@@ -315,6 +561,296 @@ const reworkVisible = ref(false)
 const reworkTarget = ref<FixTask | null>(null)
 const reworkingTaskId = ref<number | null>(null)
 const reworkForm = reactive({ comment: '', acceptance: '' })
+const chatDrawerRef = ref<InstanceType<typeof AiChatDrawer> | null>(null)
+
+// ---- 批量修复 ----
+const selectedBugs = ref<BugItem[]>([])
+const batchDialogVisible = ref(false)
+const batchAcceptance = ref('')
+const batchName = ref('')
+const batchStarting = ref(false)
+const batchProgressVisible = ref(false)
+const batchDetail = ref<BatchFixResult | null>(null)
+const lastBatchId = ref<number | null>(null)
+let batchPollTimer: ReturnType<typeof setInterval> | null = null
+const batchRunning = computed(() => batchDetail.value?.batch.status === 'RUNNING')
+
+// ---- Codex 按模块分批派单 ----
+const dispatchDialogVisible = ref(false)
+const dispatchStarting = ref(false)
+const dispatchModuleIds = ref<number[]>([])
+const dispatchTitleKeywords = ref<string[]>([])
+const dispatchGroupByTitle = ref(false)
+const dispatchTitleLevel = ref(0)
+const titleGroups = ref<{ name: string; count: number }[]>([])
+const dispatchAcceptance = ref('')
+const dispatchName = ref('')
+const dispatchAutoExecute = ref(false)
+const dispatchProgressVisible = ref(false)
+const dispatchDetail = ref<CodexDispatchResult | null>(null)
+const lastDispatchId = ref<number | null>(null)
+let dispatchPollTimer: ReturnType<typeof setInterval> | null = null
+const dispatchRunning = computed(() => dispatchDetail.value?.plan.status === 'RUNNING')
+
+function openChat(taskId: number | null, chatId?: string) {
+  chatDrawerRef.value?.open(taskId, chatId)
+}
+
+function onSelectionChange(rows: BugItem[]) {
+  selectedBugs.value = rows || []
+}
+
+function openBatchFix() {
+  if (!selectedBugs.value.length || batchRunning.value) return
+  batchAcceptance.value = ''
+  batchName.value = ''
+  batchDialogVisible.value = true
+}
+
+async function submitBatchFix() {
+  if (batchStarting.value || !selectedBugs.value.length) return
+  batchStarting.value = true
+  try {
+    const bugIds = selectedBugs.value.map(b => b.id)
+    const acceptance = batchAcceptance.value.split('\n').map(s => s.trim()).filter(Boolean)
+    const res = await batchFixBug(bugIds, acceptance, batchName.value.trim())
+    lastBatchId.value = res.data?.batch?.id ?? null
+    batchDialogVisible.value = false
+    ElMessage.success(`已提交 ${bugIds.length} 条缺陷，后台开始串行修复`)
+    if (lastBatchId.value) {
+      await openBatchProgress(lastBatchId.value)
+      startBatchPolling()
+    }
+    await load()
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  } finally {
+    batchStarting.value = false
+  }
+}
+
+async function refreshBatch() {
+  if (!lastBatchId.value) return
+  try {
+    const res = await getBatchFix(lastBatchId.value)
+    batchDetail.value = res.data
+    if (res.data?.batch?.status !== 'RUNNING') {
+      stopBatchPolling()
+    }
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  }
+}
+
+async function openBatchProgress(batchId: number) {
+  lastBatchId.value = batchId
+  batchProgressVisible.value = true
+  await refreshBatch()
+  if (batchDetail.value?.batch?.status === 'RUNNING') {
+    startBatchPolling()
+  }
+}
+
+function startBatchPolling() {
+  stopBatchPolling()
+  batchPollTimer = setInterval(() => {
+    void refreshBatch()
+  }, 2000)
+}
+
+function stopBatchPolling() {
+  if (batchPollTimer !== null) {
+    clearInterval(batchPollTimer)
+    batchPollTimer = null
+  }
+}
+
+async function cancelBatch() {
+  if (!lastBatchId.value) return
+  try {
+    await cancelBatchFix(lastBatchId.value)
+    ElMessage.success('已发送取消请求，当前缺陷修复完成后停止')
+    await refreshBatch()
+    stopBatchPolling()
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  }
+}
+
+async function loadTitleGroups(level = dispatchTitleLevel.value) {
+  try {
+    const res = await getCodexTitleGroups(level)
+    titleGroups.value = res.data || []
+  } catch {
+    titleGroups.value = []
+  }
+}
+
+watch(dispatchTitleLevel, () => {
+  if (dispatchDialogVisible.value) void loadTitleGroups()
+})
+
+function openDispatchDialog() {
+  dispatchModuleIds.value = []
+  dispatchTitleKeywords.value = []
+  dispatchGroupByTitle.value = false
+  dispatchTitleLevel.value = 0
+  dispatchAcceptance.value = ''
+  dispatchName.value = ''
+  dispatchAutoExecute.value = false
+  dispatchDialogVisible.value = true
+  void loadTitleGroups(0)
+}
+
+async function submitDispatch() {
+  if (dispatchStarting.value) return
+  dispatchStarting.value = true
+  try {
+    const res = await createCodexDispatch({
+      name: dispatchName.value.trim(),
+      triggerType: 'MANUAL',
+      moduleIds: dispatchModuleIds.value.length ? dispatchModuleIds.value : undefined,
+      titleKeywords: dispatchTitleKeywords.value.join(','),
+      groupByTitle: dispatchGroupByTitle.value || dispatchTitleKeywords.value.length > 0,
+      titleLevel: dispatchTitleLevel.value,
+      autoExecute: dispatchAutoExecute.value,
+      acceptance: dispatchAcceptance.value.trim()
+    })
+    lastDispatchId.value = res.data?.plan?.id ?? null
+    dispatchDialogVisible.value = false
+    ElMessage.success(`Codex 已生成按标题/模块分批派单计划${dispatchAutoExecute.value ? '，Cursor 开始串行执行' : ''}`)
+    if (lastDispatchId.value) {
+      await openDispatchProgress(lastDispatchId.value)
+    }
+    await load()
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  } finally {
+    dispatchStarting.value = false
+  }
+}
+
+async function refreshDispatch() {
+  if (!lastDispatchId.value) return
+  try {
+    const res = await getCodexDispatch(lastDispatchId.value)
+    dispatchDetail.value = res.data
+    if (res.data?.plan?.status !== 'RUNNING') {
+      stopDispatchPolling()
+    }
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  }
+}
+
+async function openDispatchProgress(planId: number) {
+  lastDispatchId.value = planId
+  dispatchProgressVisible.value = true
+  await refreshDispatch()
+  if (dispatchDetail.value?.plan?.status === 'RUNNING') {
+    startDispatchPolling()
+  }
+}
+
+function startDispatchPolling() {
+  stopDispatchPolling()
+  dispatchPollTimer = setInterval(() => {
+    void refreshDispatch()
+  }, 2000)
+}
+
+function stopDispatchPolling() {
+  if (dispatchPollTimer !== null) {
+    clearInterval(dispatchPollTimer)
+    dispatchPollTimer = null
+  }
+}
+
+async function cancelDispatch() {
+  if (!lastDispatchId.value) return
+  try {
+    await cancelCodexDispatch(lastDispatchId.value)
+    ElMessage.success('已发送取消请求，当前缺陷修复完成后停止')
+    await refreshDispatch()
+    stopDispatchPolling()
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  }
+}
+
+async function runPendingDispatch() {
+  if (!lastDispatchId.value) return
+  try {
+    await executeCodexDispatch(lastDispatchId.value, dispatchAcceptance.value.trim())
+    ElMessage.success('已启动待办分配，Cursor 开始串行修复')
+    await refreshDispatch()
+    startDispatchPolling()
+  } catch (e: unknown) {
+    ElMessage.error(apiError(e))
+  }
+}
+
+function dispatchPercent(): number {
+  const p = dispatchDetail.value?.plan
+  if (!p || !p.total) return 0
+  return Math.round((p.processed / p.total) * 100)
+}
+
+function dispatchHasPending(): boolean {
+  return (dispatchDetail.value?.items || []).some(i => i.status === 'PENDING')
+}
+
+function dispatchStatusLabel(status: string): string {
+  return ({ RUNNING: '执行中', COMPLETED: '已完成', CANCELLED: '已取消' } as Record<string, string>)[status] || status
+}
+
+function dispatchStatusTag(status: string): string {
+  return ({ RUNNING: 'primary', COMPLETED: 'success', CANCELLED: 'info' } as Record<string, string>)[status] || 'info'
+}
+
+function dispatchGroups(): Array<{ batchNo: number; moduleName: string; titleGroup?: string | null; reason: string; items: CodexDispatchItem[] }> {
+  const map = new Map<number, { batchNo: number; moduleName: string; titleGroup?: string | null; reason: string; items: CodexDispatchItem[] }>()
+  for (const item of dispatchDetail.value?.items || []) {
+    let group = map.get(item.batchNo)
+    if (!group) {
+      group = {
+        batchNo: item.batchNo,
+        moduleName: item.moduleName || `模块 #${item.moduleId}`,
+        titleGroup: item.titleGroup,
+        reason: item.reason || '',
+        items: []
+      }
+      map.set(item.batchNo, group)
+    }
+    group.items.push(item)
+  }
+  return Array.from(map.values()).sort((a, b) => a.batchNo - b.batchNo)
+}
+
+function batchPercent(): number {
+  const b = batchDetail.value?.batch
+  if (!b || !b.total) return 0
+  return Math.round((b.processed / b.total) * 100)
+}
+
+function batchStatusLabel(status: string): string {
+  return ({ RUNNING: '执行中', COMPLETED: '已完成', CANCELLED: '已取消' } as Record<string, string>)[status] || status
+}
+function batchStatusTag(status: string): string {
+  return ({ RUNNING: 'primary', COMPLETED: 'success', CANCELLED: 'info' } as Record<string, string>)[status] || 'info'
+}
+function itemStatusLabel(status: string): string {
+  return ({
+    PENDING: '等待中', RUNNING: '修复中', SUCCESS: '成功',
+    FAILED: '失败', SKIPPED: '跳过', CANCELLED: '已取消'
+  } as Record<string, string>)[status] || status
+}
+function itemStatusTag(status: string): string {
+  return ({
+    PENDING: 'info', RUNNING: 'primary', SUCCESS: 'success',
+    FAILED: 'danger', SKIPPED: 'warning', CANCELLED: 'info'
+  } as Record<string, string>)[status] || 'info'
+}
 
 const statuses = [
   { value: 'PENDING', label: '待处理' },
@@ -526,6 +1062,10 @@ async function autoFix(bug: BugItem) {
       const tasksRes = await getBugTasks(bug.id)
       bugTasks.value = tasksRes.data || []
     }
+    // 修复完成后自动弹出 AI 对话窗口，展示改动并支持继续补充条件
+    if (res.data?.task?.id) {
+      openChat(res.data.task.id, res.data.chatId)
+    }
   } catch (e: unknown) {
     ElMessage.error(apiError(e))
   } finally {
@@ -608,9 +1148,164 @@ onMounted(async () => {
   }
   await load()
 })
+
+onUnmounted(() => {
+  stopBatchPolling()
+  stopDispatchPolling()
+  if (autoFixTimer !== null) clearInterval(autoFixTimer)
+})
 </script>
 
 <style scoped>
+/* ---- Codex 按模块分批派单 ---- */
+.dispatch-group {
+  border: 1px solid color-mix(in srgb, var(--bf-primary) 18%, var(--bf-border, #e2e8f0));
+  border-radius: var(--bf-radius, 8px);
+  overflow: hidden;
+}
+.dispatch-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--bf-primary) 8%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--bf-primary) 14%, var(--bf-border, #e2e8f0));
+}
+.dispatch-group-module {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bf-text, #0f172a);
+}
+.dispatch-group-reason {
+  font-size: 12px;
+  color: var(--bf-muted, #64748b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dispatch-group .batch-item {
+  border-radius: 0;
+  border-bottom: 1px solid var(--bf-border, #e2e8f0);
+  margin: 0;
+}
+.dispatch-group .batch-item:last-child {
+  border-bottom: none;
+}
+
+/* ---- 批量修复 ---- */
+.toolbar-tip {
+  font-size: 12px;
+  color: var(--bf-muted, #94a3b8);
+}
+.batch-selected {
+  margin-top: 14px;
+  border: 1px solid var(--bf-border, #e2e8f0);
+  border-radius: var(--bf-radius, 8px);
+  overflow: hidden;
+}
+.batch-selected-title {
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bf-text, #0f172a);
+  background: color-mix(in srgb, var(--bf-primary) 8%, transparent);
+}
+.batch-selected-list {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px 12px;
+}
+.batch-selected-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.batch-bug-id {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--bf-primary, #0b7285);
+}
+.batch-bug-title {
+  color: var(--bf-text, #0f172a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-progress-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.batch-progress-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--bf-text, #0f172a);
+}
+.batch-progress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.batch-stat-row {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--bf-muted, #64748b);
+}
+.batch-stat.ok { color: var(--el-color-success, #16a34a); }
+.batch-stat.bad { color: var(--el-color-danger, #dc2626); }
+.batch-stat.skip { color: var(--el-color-warning, #d97706); }
+.batch-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.batch-item {
+  padding: 10px 12px;
+  border-radius: var(--bf-radius, 8px);
+  border: 1px solid var(--bf-border, #e2e8f0);
+  background: var(--bf-card-bg, transparent);
+}
+.batch-item.running {
+  border-color: var(--el-color-primary, #0b7285);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 30%, transparent);
+}
+.batch-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.batch-item-bug {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--bf-text, #0f172a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-item-msg {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--bf-muted, #64748b);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.batch-item-files {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--bf-muted, #94a3b8);
+  word-break: break-all;
+}
+.batch-item-actions {
+  margin-top: 4px;
+}
+.batch-empty {
+  margin-top: 40px;
+}
 .autofix-running {
   margin: 10px 0 14px;
 }
@@ -626,41 +1321,86 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
-  padding: 12px 16px 12px 28px;
+  gap: 5px;
+  padding: 13px 16px 13px 30px;
   text-align: left;
   cursor: pointer;
-  background: var(--bf-card, #fff);
-  border: 1px solid var(--bf-border, #e2e8f0);
+  overflow: hidden;
+  background:
+    linear-gradient(135deg,
+      color-mix(in srgb, var(--bf-primary) 9%, var(--bf-card-bg, #fff)),
+      var(--bf-card-bg, #fff) 62%);
+  border: 1px solid color-mix(in srgb, var(--bf-primary) 12%, var(--bf-border, #e2e8f0));
   border-radius: var(--bf-radius, 8px);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 45%, transparent);
+  transition: transform 0.18s cubic-bezier(0.23, 1, 0.32, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+}
+/* 顶部流光条：主题色渐变，悬浮时加亮 */
+.stat-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg,
+    var(--bf-vib-hi, color-mix(in srgb, var(--bf-primary) 70%, #67e8f9)),
+    var(--bf-primary),
+    color-mix(in srgb, var(--bf-primary) 55%, transparent));
+  opacity: 0.55;
+  transition: opacity 0.18s ease;
 }
 .stat-card:hover,
 .stat-card.active {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--bf-primary) 55%, var(--bf-border));
+  box-shadow:
+    0 10px 24px color-mix(in srgb, var(--bf-primary) 20%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 60%, transparent);
 }
+.stat-card:hover::before,
+.stat-card.active::before { opacity: 1; }
 .stat-dot {
   position: absolute;
-  left: 12px;
-  top: 16px;
-  width: 8px;
-  height: 8px;
+  left: 13px;
+  top: 18px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent);
 }
-.stat-dot.done { background: #18a058; }
-.stat-dot.confirm { background: #e6a23c; }
-.stat-dot.resolved { background: var(--el-color-primary); }
-.stat-dot.open { background: #dc2626; }
+.stat-dot.done { background: #18a058; color: #18a058; }
+.stat-dot.confirm { background: #e6a23c; color: #e6a23c; }
+.stat-dot.resolved { background: var(--el-color-primary); color: var(--el-color-primary); }
+.stat-dot.open { background: #dc2626; color: #dc2626; }
 .stat-value {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--bf-text, #0f172a);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  background: linear-gradient(135deg, var(--bf-primary), color-mix(in srgb, var(--bf-primary) 60%, #0f172a));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: var(--bf-primary);
+}
+html.dark .stat-value {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--el-color-primary) 75%, #fff), var(--el-color-primary));
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 .stat-name {
   font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
   color: var(--bf-muted, #64748b);
+}
+.stat-total {
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--bf-primary) 12%, var(--bf-card-bg, #fff)),
+    color-mix(in srgb, var(--bf-primary) 4%, var(--bf-card-bg, #fff)));
+  border: 1px solid color-mix(in srgb, var(--bf-primary) 18%, var(--bf-border));
+  border-radius: var(--bf-radius, 8px);
 }
 .stat-total {
   display: flex;
@@ -742,5 +1482,23 @@ onMounted(async () => {
 .muted { color: #94a3b8; font-size: 12px; }
 .status-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .drawer-actions { display: flex; gap: 8px; margin: 14px 0; }
+/* 操作列：按钮紧凑单行，避免「一键修复」等被拆行；两列对齐更省宽 */
+.col-actions :deep(.cell) {
+  white-space: nowrap;
+}
+.col-actions :deep(.el-button.is-link) {
+  padding: 0 4px;
+  margin: 0;
+  height: auto;
+  white-space: nowrap;
+}
+.col-actions :deep(.el-button.is-link + .el-button.is-link) {
+  margin-left: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stat-card { transition: none !important; }
+  .stat-card:hover,
+  .stat-card.active { transform: none; }
+}
 h4 { margin: 18px 0 8px; }
 </style>

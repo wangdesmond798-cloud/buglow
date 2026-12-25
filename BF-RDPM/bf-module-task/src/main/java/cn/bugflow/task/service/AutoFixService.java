@@ -9,8 +9,11 @@ import cn.bugflow.task.dto.AutoFixResult;
 import cn.bugflow.task.dto.ReworkRequest;
 import cn.bugflow.task.dto.TaskCreateRequest;
 import cn.bugflow.task.dto.TaskResultRequest;
+import cn.bugflow.task.entity.FixChatMessage;
 import cn.bugflow.task.entity.FixResult;
 import cn.bugflow.task.entity.FixTask;
+import cn.bugflow.task.mapper.FixChatMessageMapper;
+import cn.bugflow.task.mapper.FixTaskMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -33,11 +36,18 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class AutoFixService {
 
+    /** 正文上限：数据库字段为 TEXT（约 64KB），12000 字符足以容纳完整 AI 反馈，仅极端超长才兜底截断 */
+    private static final int MAX_CONTENT_LEN = 12000;
+    /** 错误信息上限 */
+    private static final int MAX_ERROR_LEN = 4000;
+
     private final TaskService taskService;
     private final CursorCliExecutor cursorCliExecutor;
     private final BugMapper bugMapper;
     private final ProjectModuleMapper moduleMapper;
     private final ObjectMapper objectMapper;
+    private final FixTaskMapper taskMapper;
+    private final FixChatMessageMapper chatMessageMapper;
 
     public AutoFixResult autoFix(Long bugId, List<String> acceptance) {
         log.info("收到一键修复请求 bugId={}", bugId);
@@ -98,6 +108,7 @@ public class AutoFixService {
 
         AutoFixResult result = new AutoFixResult();
         result.setTask(task);
+        result.setChatId(task.getChatId());
         Path workspace = Path.of(task.getWorkspace()).toAbsolutePath().normalize();
         result.setWorkspace(workspace.toString());
         result.setBranch(task.getWorkBranch());
@@ -130,12 +141,29 @@ public class AutoFixService {
                 log.info("本地工作副本不是 Git 仓库，跳过所有 Git 操作，直接修改本地文件 bugId={} taskId={}", bugId, task.getId());
             }
 
+            // 创建 Cursor 会话，供后续在同一上下文里继续对话追加修改条件
+            String chatId = cursorCliExecutor.createChat();
+            if (StringUtils.hasText(chatId)) {
+                task.setChatId(chatId);
+                taskMapper.updateById(task);
+            }
+            log.info("已建立 Cursor 会话 taskId={} chatId={}", task.getId(), chatId);
+            saveMessage(task.getId(), "USER", buildFirstPrompt(bug, task), null, false, null, null);
+            saveMessage(task.getId(), "SYSTEM", "已创建 AI 对话会话，可在下方输入框继续补充修改条件。", null, false, null, null);
+
             long started = System.currentTimeMillis();
-            log.info("开始调用 Cursor bugId={} taskId={} 工作副本={} 是否返工={}（代码改动在此目录实时发生）",
-                    bugId, task.getId(), workspace, rework);
-            String output = cursorCliExecutor.execute(task, bug);
+            log.info("开始调用 Cursor bugId={} taskId={} 工作副本={} 是否返工={} 会话={}（代码改动在此目录实时发生）",
+                    bugId, task.getId(), workspace, rework, chatId);
+            String output = cursorCliExecutor.execute(task, bug, chatId);
             long durationMs = System.currentTimeMillis() - started;
             ExecutionReport report = parse(output);
+            // 首轮可能由 CLI 直接带出 session_id（bridge 模式已预建，这里做兜底）
+            String sessionId = findText(parseRoot(output), "session_id", "sessionId");
+            if (!StringUtils.hasText(chatId) && StringUtils.hasText(sessionId)) {
+                task.setChatId(sessionId);
+                taskMapper.updateById(task);
+                log.info("已回写 Cursor 会话 taskId={} chatId={}（来自响应）", task.getId(), sessionId);
+            }
 
             // 变更文件与提交列表同样为尽力而为：优先用 Cursor 输出，取不到再用 Git，Git 不可用则留空。
             String changedFiles = StringUtils.hasText(report.changedFiles)
@@ -147,7 +175,7 @@ public class AutoFixService {
                     || Boolean.TRUE.equals(report.testPassed);
             boolean passed = Boolean.TRUE.equals(report.testPassed);
             String testSummary = StringUtils.hasText(report.testSummary)
-                    ? report.testSummary : truncate(output, 1000);
+                    ? report.testSummary : truncate(output, MAX_CONTENT_LEN);
             String errorMessage = StringUtils.hasText(report.errorMessage)
                     ? report.errorMessage
                     : (execSucceeded ? "AI 已完成代码修改，测试结论需人工复核" : "未检测到有效的修复执行结果，请人工复核");
@@ -162,6 +190,8 @@ public class AutoFixService {
             req.setDurationMs(durationMs);
             req.setErrorMessage(errorMessage);
             FixResult fixResult = taskService.submitResult(task.getId(), req);
+
+            saveMessage(task.getId(), "ASSISTANT", testSummary, changedFiles, execSucceeded, errorMessage, durationMs);
 
             result.setResult(fixResult);
             result.setChangedFiles(changedFiles);
@@ -204,6 +234,7 @@ public class AutoFixService {
             } catch (Exception submitError) {
                 log.error("自动修复失败结果回写失败，taskId={}", task.getId(), submitError);
             }
+            saveMessage(task.getId(), "ASSISTANT", "自动修复链路失败：" + message, null, false, message, null);
             result.setTestPassed(false);
             result.setMessage((rework ? "重新修复失败：" : "自动修复失败：") + message);
         }
@@ -271,15 +302,13 @@ public class AutoFixService {
         }
     }
 
-    private ExecutionReport parse(String output) {
-        ExecutionReport report = new ExecutionReport();
+    /** 从 Cursor 输出中解析出 JSON 根节点，兼容整段 JSON 与按行 JSON */
+    private JsonNode parseRoot(String output) {
         if (!StringUtils.hasText(output)) {
-            return report;
+            return null;
         }
-        report.testSummary = truncate(output, 2000);
-        JsonNode root = null;
         try {
-            root = objectMapper.readTree(output);
+            return objectMapper.readTree(output);
         } catch (Exception ignored) {
             for (String line : output.split("\\R")) {
                 String trimmed = line.trim();
@@ -289,22 +318,55 @@ public class AutoFixService {
                 try {
                     JsonNode node = objectMapper.readTree(trimmed);
                     if (node != null) {
-                        root = node;
-                        break;
+                        return node;
                     }
                 } catch (Exception ignoredLine) {
                     // 继续找下一行 JSON
                 }
             }
         }
+        return null;
+    }
+
+    private void saveMessage(Long taskId, String role, String content, String changedFiles,
+                             Boolean execSucceeded, String errorMessage, Long durationMs) {
+        try {
+            FixChatMessage msg = new FixChatMessage();
+            msg.setTaskId(taskId);
+            msg.setRole(role);
+            msg.setContent(truncate(content, MAX_CONTENT_LEN));
+            msg.setChangedFiles(changedFiles == null ? null : truncate(changedFiles, MAX_CONTENT_LEN));
+            msg.setExecSucceeded(Boolean.TRUE.equals(execSucceeded));
+            msg.setErrorMessage(errorMessage == null ? null : truncate(errorMessage, MAX_ERROR_LEN));
+            msg.setDurationMs(durationMs);
+            chatMessageMapper.insert(msg);
+        } catch (Exception e) {
+            // 对话落库失败不影响主修复链路
+            log.warn("对话消息落库失败 taskId={} role={} reason={}", taskId, role, e.getMessage());
+        }
+    }
+
+    private String buildFirstPrompt(Bug bug, FixTask task) {
+        return String.format("修复缺陷 #%d：%s", bug.getId(), bug.getTitle())
+                + (StringUtils.hasText(task.getAcceptance()) ? "\n验收标准：" + task.getAcceptance() : "");
+    }
+
+    private ExecutionReport parse(String output) {
+        ExecutionReport report = new ExecutionReport();
+        if (!StringUtils.hasText(output)) {
+            return report;
+        }
+        report.testSummary = truncate(output, MAX_CONTENT_LEN);
+        JsonNode root = parseRoot(output);
         if (root != null) {
             report.changedFiles = findText(root, "changedFiles", "changed_files");
             report.commitList = findText(root, "commitList", "commit_list", "commits");
             // Cursor bridge 标准输出：result 字段是修复说明/结论；同时兼容自定义 test_summary。
             String summary = findText(root, "testSummary", "test_summary", "result");
             if (StringUtils.hasText(summary)) {
-                // 截断到 1000：即使旧库仍是 VARCHAR(1024) 也不会 Data too long；新库改 TEXT 后仍安全。
-                report.testSummary = truncate(summary, 1000);
+                // 数据库 test_summary 已是 TEXT，放宽到 12000 字符（约 36KB），
+                // 正常 AI 反馈不再被截断；仅在极端超长输出时兜底。
+                report.testSummary = truncate(summary, MAX_CONTENT_LEN);
             }
             report.testPassed = findBool(root, "testPassed", "test_passed", "testsPassed");
             // Cursor 标准成功标志：subtype=success 或 is_error=false。

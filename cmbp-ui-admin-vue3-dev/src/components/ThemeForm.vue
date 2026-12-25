@@ -1,5 +1,33 @@
 <template>
   <div class="theme-form" :class="{ compact }">
+    <section class="option-block style-block">
+      <h3>视觉风格 <span class="hint">点击后全局生效</span></h3>
+      <div class="style-grid">
+        <button
+          v-for="style in STYLE_PRESETS"
+          :key="style.key"
+          type="button"
+          class="style-card"
+          :class="{ active: themeState.stylePreset === style.key }"
+          :title="`${style.label} · ${style.scene}`"
+          @click="onStyle(style.key)"
+        >
+          <span class="style-swatch" :style="{ background: style.gradient }">
+            <i
+              v-for="(color, index) in style.swatch"
+              :key="index"
+              :style="{ backgroundColor: color, left: (8 + index * 13) + 'px' }"
+            />
+          </span>
+          <span class="style-meta">
+            <strong>{{ style.label }}</strong>
+            <small v-if="!compact">{{ style.desc }}</small>
+          </span>
+          <span v-if="themeState.stylePreset === style.key" class="style-check">✓</span>
+        </button>
+      </div>
+    </section>
+
     <section class="option-block">
       <h3>一键预设</h3>
       <div class="preset-list">
@@ -180,8 +208,10 @@ import {
   PRIMARY_PRESETS,
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
+  STYLE_PRESETS,
   THEME_LOOK_PRESETS,
   applyThemeLookPreset,
+  applyVisualStyle,
   primaryContrastWarning,
   resolvePrimaryColor,
   setPrimaryCustom,
@@ -193,7 +223,8 @@ import {
   type FontScale,
   type SidebarTheme,
   type ThemeMode,
-  type UiSize
+  type UiSize,
+  type VisualStyle
 } from '../store/theme'
 
 const props = withDefaults(defineProps<{
@@ -208,6 +239,9 @@ const props = withDefaults(defineProps<{
 const controlSize = computed(() => (props.compact ? 'small' : 'default'))
 const contrastTip = computed(() => primaryContrastWarning(resolvePrimaryColor()))
 
+function onStyle(key: VisualStyle) {
+  applyVisualStyle(key)
+}
 function onLookPreset(key: string) {
   applyThemeLookPreset(key)
 }
@@ -316,6 +350,117 @@ function onBranding(key: 'title' | 'tagline' | 'mark' | 'logoUrl', value: string
 }
 .contrast-tip {
   margin-top: 10px;
+}
+.style-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.style-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--bf-border);
+  border-radius: calc(var(--bf-radius) + 4px);
+  background: color-mix(in srgb, var(--bf-card-bg) 90%, var(--bf-page-bg));
+  color: var(--bf-text);
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.style-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--bf-primary) 60%, var(--bf-border));
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--bf-primary) 16%, transparent);
+}
+.style-card.active {
+  border-color: var(--bf-primary);
+  box-shadow:
+    0 0 0 2px var(--bf-primary-soft, rgba(11, 114, 133, 0.12)),
+    0 10px 24px color-mix(in srgb, var(--bf-primary) 22%, transparent);
+}
+.style-swatch {
+  position: relative;
+  display: block;
+  height: 46px;
+  border-radius: var(--bf-radius);
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.32);
+}
+.style-swatch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, rgb(255 255 255 / 0.24), transparent 44%);
+}
+.style-swatch i {
+  position: absolute;
+  bottom: 7px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 0.82);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
+}
+.style-meta {
+  display: block;
+  min-width: 0;
+}
+.style-meta strong {
+  display: block;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+.style-meta small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--bf-muted, #94a3b8);
+}
+.style-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bf-primary);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--bf-primary) 50%, transparent);
+}
+.theme-form.compact .style-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.theme-form.compact .style-card {
+  padding: 7px;
+  gap: 6px;
+  align-items: center;
+}
+.theme-form.compact .style-swatch {
+  width: 100%;
+  height: 28px;
+}
+.theme-form.compact .style-meta strong {
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+}
+.theme-form.compact .style-check {
+  top: 4px;
+  right: 4px;
+  width: 15px;
+  height: 15px;
+  font-size: 9px;
 }
 .preset-list {
   display: grid;

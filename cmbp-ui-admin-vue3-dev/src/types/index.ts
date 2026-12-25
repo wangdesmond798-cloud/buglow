@@ -134,6 +134,7 @@ export interface FixTask {
   workspace?: string
   baseBranch?: string
   workBranch?: string
+  chatId?: string
   acceptance?: string
   timeoutAt?: string
   createdAt?: string
@@ -163,6 +164,134 @@ export interface AutoFixResult {
   testPassed?: boolean
   /** AI 是否执行成功（代码已修改，待人工复核测试） */
   execSucceeded?: boolean
+  /** Cursor 会话 ID，用于打开对话窗口并续聊 */
+  chatId?: string
+}
+
+/** 批量修复批次 */
+export interface FixBatch {
+  id: number
+  name: string
+  /** RUNNING / COMPLETED / CANCELLED */
+  status: string
+  total: number
+  processed: number
+  succeeded: number
+  failed: number
+  skipped: number
+  currentBugId?: number | null
+  currentBugTitle?: string | null
+  acceptance?: string
+  createdAt?: string
+  finishedAt?: string
+}
+
+/** 批量修复批次中的单个缺陷项 */
+export interface FixBatchItem {
+  id: number
+  batchId: number
+  bugId: number
+  bugTitle: string
+  /** PENDING / RUNNING / SUCCESS / FAILED / SKIPPED / CANCELLED */
+  status: string
+  taskId?: number | null
+  chatId?: string | null
+  message?: string
+  changedFiles?: string
+  createdAt?: string
+  startedAt?: string
+  finishedAt?: string
+}
+
+/** 批量修复批次详情 */
+export interface BatchFixResult {
+  batch: FixBatch
+  items: FixBatchItem[]
+}
+
+/** Codex 按模块/标题业务模块分批派单请求 */
+export interface CodexDispatchRequest {
+  name?: string
+  triggerType?: string
+  moduleIds?: number[]
+  /** 标题关键词，多个用逗号分隔，!前缀排除 */
+  titleKeywords?: string
+  /** 标题路径层级：0=完整路径，1/2/3=前N级 */
+  titleLevel?: number
+  /** 是否按标题业务模块分批 */
+  groupByTitle?: boolean
+  autoExecute?: boolean
+  acceptance?: string
+}
+
+/** Codex 按模块分批派单计划 */
+export interface CodexDispatchPlan {
+  id: number
+  name: string
+  triggerType: string
+  status: string
+  titleKeywords?: string | null
+  titleLevel?: number | null
+  summary?: string
+  batchCount: number
+  total: number
+  processed: number
+  succeeded: number
+  failed: number
+  skipped: number
+  autoExecute?: boolean
+  createdAt?: string
+  finishedAt?: string
+}
+
+/** 派单计划中的一条缺陷分配明细 */
+export interface CodexDispatchItem {
+  id: number
+  planId: number
+  batchNo: number
+  moduleId?: number
+  moduleName?: string
+  titleGroup?: string | null
+  bugId: number
+  bugTitle?: string
+  reason?: string
+  status: string
+  taskId?: number
+  chatId?: string
+  message?: string
+  changedFiles?: string
+  createdAt?: string
+  finishedAt?: string
+}
+
+/** 派单计划详情 */
+export interface CodexDispatchResult {
+  plan: CodexDispatchPlan
+  items: CodexDispatchItem[]
+}
+
+/** 一条 AI 修复对话消息 */
+export interface FixChatMessage {
+  id: number
+  taskId: number
+  role: 'USER' | 'ASSISTANT' | 'SYSTEM'
+  content?: string
+  changedFiles?: string
+  execSucceeded?: boolean
+  errorMessage?: string
+  durationMs?: number
+  createdAt?: string
+}
+
+/** 对话追问的 AI 回复 */
+export interface ChatResponse {
+  taskId: number
+  content: string
+  changedFiles?: string
+  execSucceeded?: boolean
+  errorMessage?: string
+  durationMs?: number
+  chatId?: string
 }
 
 /** 人工复核不通过后的重新修改请求 */

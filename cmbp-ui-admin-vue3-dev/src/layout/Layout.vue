@@ -1,6 +1,12 @@
 <template>
   <el-container class="app-shell">
-    <el-aside :width="asideWidth" class="app-aside">
+    <!-- 窄屏遮罩：点击收起抽屉 -->
+    <div
+      v-if="isNarrow && mobileNavOpen"
+      class="mobile-nav-mask"
+      @click="mobileNavOpen = false"
+    />
+    <el-aside :width="asideWidth" class="app-aside" :class="{ 'mobile-open': isNarrow && mobileNavOpen }">
       <div class="brand">
         <img
           v-if="themeState.branding.logoUrl"
@@ -11,15 +17,32 @@
         <span v-else class="brand-mark">{{ themeState.branding.mark }}</span>
         <span>{{ themeState.branding.title }}</span>
       </div>
-      <el-menu :default-active="route.path" router class="app-menu">
+      <el-menu :default-active="route.path" router class="app-menu" @click="onNavClick">
         <MenuTree :menus="navMenus" />
       </el-menu>
       <div class="aside-foot">禅道 → Codex → Cursor → 清单</div>
     </el-aside>
     <el-container>
       <el-header class="app-header">
-        <strong>{{ route.meta.title || 'BugFlow' }}</strong>
+        <div class="header-left">
+          <el-button
+            v-if="isNarrow"
+            link
+            class="mobile-nav-toggle"
+            :aria-label="mobileNavOpen ? '收起菜单' : '打开菜单'"
+            @click="mobileNavOpen = !mobileNavOpen"
+          >
+            <el-icon><component :is="mobileNavOpen ? Close : Fold" /></el-icon>
+          </el-button>
+          <strong>{{ route.meta.title || 'BugFlow' }}</strong>
+        </div>
         <div class="header-right">
+          <el-button link size="small" :title="modeToggleTitle" @click="toggleLightDark">
+            <el-icon><component :is="isDarkMode ? Sunny : Moon" /></el-icon>
+          </el-button>
+          <el-button link size="small" title="页面样式" @click="themeDrawerOpen = true">
+            <el-icon><Brush /></el-icon>
+          </el-button>
           <el-badge :value="unreadCount" :hidden="!unreadCount" class="notify-badge">
             <el-button link size="small" title="消息提醒" @click="router.push('/system/notify')">
               <el-icon><Bell /></el-icon>
@@ -33,7 +56,9 @@
             </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+                <el-dropdown-item disabled>{{ userState.user?.role === 'admin' ? '管理员' : '用户' }}</el-dropdown-item>
+                <el-dropdown-item command="theme">界面设计</el-dropdown-item>
+                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -44,17 +69,20 @@
       </el-main>
     </el-container>
   </el-container>
+
+  <ThemeQuickDrawer v-model="themeDrawerOpen" />
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Bell, User } from '@element-plus/icons-vue'
+import { Bell, Brush, Close, Fold, Moon, Sunny, User } from '@element-plus/icons-vue'
 import { logout, unreadNotifyCount } from '../api'
 import MenuTree from '../components/MenuTree.vue'
+import ThemeQuickDrawer from '../components/ThemeQuickDrawer.vue'
 import { clearMenus, loadMenus, menuState } from '../store/menu'
-import { themeState } from '../store/theme'
+import { themeState, toggleLightDark } from '../store/theme'
 import { clearAuth, getToken, userState } from '../store/user'
 import type { SysMenu } from '../types'
 
@@ -63,8 +91,31 @@ const router = useRouter()
 const useMock = import.meta.env.VITE_USE_MOCK === 'true'
 const displayName = computed(() => userState.user?.nickname || userState.user?.username || '未登录')
 const unreadCount = ref(0)
-const asideWidth = computed(() => `${themeState.sidebarWidth || 220}px`)
+const themeDrawerOpen = ref(false)
+// 窄屏时侧栏脱离布局流（CSS 里改为固定抽屉），故布局宽度给 0
+const asideWidth = computed(() => (isNarrow.value ? '0px' : `${themeState.sidebarWidth || 220}px`))
+const isDarkMode = computed(() => {
+  if (themeState.mode === 'dark') return true
+  if (themeState.mode === 'light') return false
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
+})
+const modeToggleTitle = computed(() => (isDarkMode.value ? '切换到浅色' : '切换到深色'))
 let unreadTimer: number | undefined
+
+// 窄屏侧边栏抽屉：桌面端保持原样，手机上侧栏变为可切换抽屉，主内容占满宽度。
+const NARROW_QUERY = '(max-width: 900px)'
+const isNarrow = ref(false)
+const mobileNavOpen = ref(false)
+let narrowMql: MediaQueryList | null = null
+function onNarrowChange(e: MediaQueryListEvent | MediaQueryList) {
+  isNarrow.value = e.matches
+  if (!e.matches) mobileNavOpen.value = false
+}
+function onNavClick() {
+  if (isNarrow.value) mobileNavOpen.value = false
+}
+// 路由切换后收起抽屉，避免遮挡新页面
+watch(() => route.path, () => { mobileNavOpen.value = false })
 
 const settingsMenu: SysMenu = {
   id: -1,
@@ -132,6 +183,11 @@ function loadUnread() {
 }
 
 onMounted(() => {
+  if (window.matchMedia) {
+    narrowMql = window.matchMedia(NARROW_QUERY)
+    onNarrowChange(narrowMql)
+    narrowMql.addEventListener('change', onNarrowChange)
+  }
   if (!useMock && getToken()) {
     void loadMenus()
   }
@@ -140,12 +196,17 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (narrowMql) narrowMql.removeEventListener('change', onNarrowChange)
   if (unreadTimer !== undefined) {
     window.clearInterval(unreadTimer)
   }
 })
 
 async function onCommand(command: string) {
+  if (command === 'theme') {
+    themeDrawerOpen.value = true
+    return
+  }
   if (command !== 'logout') return
   try {
     await logout()

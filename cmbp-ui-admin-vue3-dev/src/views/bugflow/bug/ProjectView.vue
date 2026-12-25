@@ -157,10 +157,13 @@ onMounted(load)
   height: 100%;
   cursor: pointer;
   border-radius: calc(var(--bf-radius) + 4px);
-  border: 1px solid var(--bf-border);
+  border: 1px solid color-mix(in srgb, var(--bf-primary) 14%, var(--bf-border));
+  background:
+    radial-gradient(120% 80% at 100% 0%, color-mix(in srgb, var(--bf-primary) 10%, transparent), transparent 58%),
+    var(--bf-card-bg, #fff);
   box-shadow: var(--bf-shadow, 0 8px 24px rgba(15, 23, 42, 0.04));
   overflow: hidden;
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: transform 0.22s cubic-bezier(0.23, 1, 0.32, 1), border-color 0.22s ease, box-shadow 0.22s ease;
 }
 .project-card :deep(.el-card__body) {
   position: relative;
@@ -171,7 +174,9 @@ onMounted(load)
   padding: 18px;
   overflow: hidden;
   box-sizing: border-box;
+  background: transparent;
 }
+/* 顶部流光条：主题色三段渐变，悬浮时流光扫过 */
 .project-card :deep(.el-card__body)::before {
   content: '';
   position: absolute;
@@ -179,12 +184,25 @@ onMounted(load)
   top: 0;
   right: 0;
   height: 3px;
-  background: linear-gradient(90deg, var(--bf-primary), color-mix(in srgb, var(--bf-primary) 20%, transparent));
+  background: linear-gradient(90deg,
+    var(--bf-vib-hi, color-mix(in srgb, var(--bf-primary) 65%, #67e8f9)),
+    var(--bf-primary) 45%,
+    var(--bf-vib-deep, color-mix(in srgb, var(--bf-primary) 70%, #8b5cf6)));
+  background-size: 200% 100%;
+  animation: card-shimmer 4.5s ease-in-out infinite;
 }
+@keyframes card-shimmer {
+  0%, 100% { background-position: 0% 0; }
+  50% { background-position: 100% 0; }
+}
+/* 悬浮：抬升 + 主题色霓虹光晕 */
 .project-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--bf-primary) 35%, var(--bf-border));
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--bf-primary) 12%, transparent);
+  transform: translateY(-5px);
+  border-color: color-mix(in srgb, var(--bf-primary) 55%, var(--bf-border));
+  box-shadow:
+    0 18px 40px color-mix(in srgb, var(--bf-primary) 22%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--bf-primary) 18%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
 }
 .card-top {
   display: flex;
@@ -193,16 +211,28 @@ onMounted(load)
   min-width: 0;
 }
 .card-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: var(--bf-radius);
-  background: var(--bf-primary-soft, rgba(11, 114, 133, 0.1));
-  color: var(--el-color-primary);
+  width: 44px;
+  height: 44px;
+  border-radius: calc(var(--bf-radius) + 3px);
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--bf-primary) 30%, var(--bf-vib-hi, #67e8f9)),
+    color-mix(in srgb, var(--bf-primary) 45%, var(--bf-vib-deep, #8b5cf6)));
+  color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  font-size: 21px;
   flex-shrink: 0;
+  box-shadow:
+    0 6px 16px color-mix(in srgb, var(--bf-primary) 38%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.35);
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+.project-card:hover .card-icon {
+  transform: scale(1.06) rotate(-3deg);
+  box-shadow:
+    0 10px 24px color-mix(in srgb, var(--bf-primary) 52%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.4);
 }
 .card-title-wrap {
   display: flex;
@@ -272,15 +302,20 @@ onMounted(load)
 }
 .stat-num {
   font-size: clamp(18px, 1.5vw, 22px);
-  font-weight: 700;
+  font-weight: 800;
   color: var(--bf-text);
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 .stat-open {
   color: #e6a23c;
 }
 .stat-story {
+  background: linear-gradient(135deg, var(--bf-primary), var(--bf-vib-deep, color-mix(in srgb, var(--bf-primary) 55%, #8b5cf6)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
   color: var(--el-color-primary);
 }
 .stat-label {
@@ -306,5 +341,12 @@ onMounted(load)
   .card-grid {
     grid-template-columns: 1fr;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .project-card :deep(.el-card__body)::before { animation: none !important; }
+  .project-card,
+  .card-icon { transition: none !important; }
+  .project-card:hover { transform: none; }
+  .project-card:hover .card-icon { transform: none; }
 }
 </style>

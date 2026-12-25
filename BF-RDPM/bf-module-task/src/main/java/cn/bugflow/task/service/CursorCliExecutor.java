@@ -51,6 +51,11 @@ public class CursorCliExecutor {
     }
 
     public String execute(FixTask task, Bug bug) {
+        return execute(task, bug, null);
+    }
+
+    /** 首轮修复或续轮对话：chatId 非空时用 --resume 续接同一会话，Cursor 保留上下文 */
+    public String execute(FixTask task, Bug bug, String chatId) {
         if (!enabled) {
             return "AI 执行器未启用（CURSOR_ENABLED=false），未执行真实代码修改";
         }
@@ -59,16 +64,84 @@ public class CursorCliExecutor {
                 : "";
         long displayBugId = bug.getSourceBugId() != null ? bug.getSourceBugId() : bug.getId();
         String prompt = String.format(
-                "修复缺陷 #%d（%s）。%s复现步骤：%s。验收标准：%s。请直接在当前本地工作区目录中修改代码并运行项目测试，输出变更文件与测试结果。" +
+                "修复缺陷 #%d（%s）。%s复现步骤：%s。验收标准：%s。请直接在当前本地工作区目录中修改代码并运行项目测试。" +
                         "严格约束：禁止执行 git commit、git push、git pull、git fetch 以及任何 Git 操作；" +
-                        "只修改本地工作区文件，验证与提交上传一律由用户手动完成。",
+                        "只修改本地工作区文件，验证与提交上传一律由用户手动完成。" +
+                        "反馈要求：全程用中文，简明扼要；按「修改」「变更文件」「验证建议」三段组织，" +
+                        "只列关键要点，不要复述需求原文、不要贴大段代码、不要输出思考过程，总长度控制在 1200 字以内。",
                 displayBugId, bug.getTitle(), reworkHint, bug.getSteps(), task.getAcceptance());
         String targetWorkspace = task.getWorkspace() == null || task.getWorkspace().isBlank()
                 ? workspace : task.getWorkspace();
-        return run(prompt, targetWorkspace);
+        return run(prompt, targetWorkspace, chatId);
     }
 
-    public String run(String prompt, String workspaceOverride) {
+    /** 对话追问：把用户本轮输入直接发给 Cursor，在当前会话上下文中继续修改 */
+    public String chat(FixTask task, String userMessage) {
+        if (!enabled) {
+            return "AI 执行器未启用（CURSOR_ENABLED=false），未执行真实代码修改";
+        }
+        String prompt = userMessage + "\n\n严格约束：只在当前本地工作区修改代码，禁止执行 git commit、git push、git pull、git fetch 以及任何 Git 操作；验证与提交上传一律由用户手动完成。" +
+                "反馈要求：全程用中文，简明扼要；按「修改」「变更文件」「验证建议」三段组织，只列关键要点，不要复述需求原文、不要贴大段代码、不要输出思考过程，总长度控制在 1200 字以内。";
+        String targetWorkspace = task.getWorkspace() == null || task.getWorkspace().isBlank()
+                ? workspace : task.getWorkspace();
+        return run(prompt, targetWorkspace, task.getChatId());
+    }
+
+    /** 创建一个新的 Cursor 会话，返回 chatId；直连模式下返回空串（由首轮响应带出 session_id） */
+    public String createChat() {
+        if (!enabled) {
+            return "";
+        }
+        if (bridgeScript == null || bridgeScript.isBlank()) {
+            // 直连模式：cursor-agent create-chat
+            try {
+                List<String> cmd = new ArrayList<>(Arrays.asList(command, "create-chat"));
+                Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    return "";
+                }
+                String[] lines = out.split("\\R");
+                return process.exitValue() == 0 && lines.length > 0 ? lines[0].trim() : "";
+            } catch (Exception e) {
+                log.warn("直连模式创建会话失败：{}", e.getMessage());
+                return "";
+            }
+        }
+        Path script = Path.of(bridgeScript);
+        if (!Files.isRegularFile(script)) {
+            throw new BizException("Cursor bridge 脚本不存在: " + bridgeScript);
+        }
+        List<String> cmd = new ArrayList<>();
+        cmd.add(python);
+        cmd.add(bridgeScript);
+        cmd.add("--create-chat");
+        cmd.add("--timeout");
+        cmd.add(String.valueOf(timeoutSeconds));
+        try {
+            log.info("创建 Cursor 会话命令：{}", String.join(" ", cmd));
+            Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new BizException("创建 Cursor 会话超时（" + timeoutSeconds + " 秒）");
+            }
+            log.info("创建 Cursor 会话输出：exit={} out={}", process.exitValue(), out);
+            String[] lines = out.split("\\R");
+            if (process.exitValue() != 0 || lines.length == 0 || lines[0].isBlank()) {
+                throw new BizException("创建 Cursor 会话失败：" + out);
+            }
+            return lines[0].trim();
+        } catch (IOException e) {
+            throw new BizException("创建 Cursor 会话失败：" + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException("创建 Cursor 会话被中断");
+        }
+    }
+
+    public String run(String prompt, String workspaceOverride, String chatId) {
         if (!enabled) {
             return "AI 执行器未启用";
         }
@@ -82,10 +155,10 @@ public class CursorCliExecutor {
         }
 
         boolean useBridge = bridgeScript != null && !bridgeScript.isBlank();
-        List<String> cmd = useBridge ? buildBridgeCommand(prompt, effectiveWorkspace)
-                : buildDirectCommand(prompt);
-        log.info("调用 Cursor {} 工作副本={} 模型={}", useBridge ? "bridge 模式" : "直连模式",
-                effectiveWorkspace, useBridge ? model : command);
+        List<String> cmd = useBridge ? buildBridgeCommand(prompt, effectiveWorkspace, chatId)
+                : buildDirectCommand(prompt, chatId);
+        log.info("调用 Cursor {} 工作副本={} 模型={} 会话={}", useBridge ? "bridge 模式" : "直连模式",
+                effectiveWorkspace, useBridge ? model : command, chatId == null || chatId.isBlank() ? "新建" : chatId);
 
         try {
             ProcessBuilder pb = new ProcessBuilder(cmd)
@@ -112,8 +185,13 @@ public class CursorCliExecutor {
         }
     }
 
-    /** bridge 模式：python cursor_agent.py --workspace W --model M --output-format json --force --timeout T --prompt P */
-    private List<String> buildBridgeCommand(String prompt, String effectiveWorkspace) {
+    /** 兼容旧调用 */
+    public String run(String prompt, String workspaceOverride) {
+        return run(prompt, workspaceOverride, null);
+    }
+
+    /** bridge 模式：python cursor_agent.py --workspace W --model M --output-format json --force --timeout T [--resume C] --prompt P */
+    private List<String> buildBridgeCommand(String prompt, String effectiveWorkspace, String chatId) {
         Path script = Path.of(bridgeScript);
         if (!Files.isRegularFile(script)) {
             throw new BizException("Cursor bridge 脚本不存在: " + bridgeScript);
@@ -130,13 +208,23 @@ public class CursorCliExecutor {
         cmd.add("--force");
         cmd.add("--timeout");
         cmd.add(String.valueOf(timeoutSeconds));
+        if (chatId != null && !chatId.isBlank()) {
+            cmd.add("--resume");
+            cmd.add(chatId);
+        }
         cmd.add("--prompt");
         cmd.add(prompt);
         return cmd;
     }
 
-    /** 直连模式：agent -p --force --output-format json prompt */
-    private List<String> buildDirectCommand(String prompt) {
-        return new ArrayList<>(Arrays.asList(command, "-p", "--force", "--output-format", "json", prompt));
+    /** 直连模式：agent -p --force --output-format json [--resume C] prompt */
+    private List<String> buildDirectCommand(String prompt, String chatId) {
+        List<String> cmd = new ArrayList<>(Arrays.asList(command, "-p", "--force", "--output-format", "json"));
+        if (chatId != null && !chatId.isBlank()) {
+            cmd.add("--resume");
+            cmd.add(chatId);
+        }
+        cmd.add(prompt);
+        return cmd;
     }
 }

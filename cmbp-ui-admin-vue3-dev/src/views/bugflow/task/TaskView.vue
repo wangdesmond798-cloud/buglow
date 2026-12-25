@@ -63,8 +63,9 @@
         >
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button link type="primary" @click="openDetail(row as FixTask)">详情</el-button>
-              <el-button link type="warning" :disabled="row.status !== 'FIXING'" @click="openResult(row as FixTask)">提交结果</el-button>
+            <el-button link type="primary" @click="openDetail(row as FixTask)">详情</el-button>
+            <el-button link type="primary" @click="openChat(row as FixTask)">对话</el-button>
+            <el-button link type="warning" :disabled="row.status !== 'FIXING'" @click="openResult(row as FixTask)">提交结果</el-button>
               <el-button link type="success" :disabled="row.status !== 'REVIEWING'" @click="openReview(row as FixTask)">复核</el-button>
             </div>
           </template>
@@ -140,6 +141,8 @@
         <el-button type="primary" @click="submitReview">确认</el-button>
       </template>
     </el-dialog>
+
+    <AiChatDrawer ref="chatDrawerRef" />
   </div>
 </template>
 
@@ -149,6 +152,7 @@ import { ElMessage } from 'element-plus'
 import { getTasks, getTask, claimNext, submitResult as apiSubmitResult, reviewTask } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
+import AiChatDrawer from '../../../components/AiChatDrawer.vue'
 import { buildFilterParams, TASK_STATUS_OPTIONS } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import type { FixResult, FixTask } from '../../../types'
@@ -179,6 +183,11 @@ const resultForm = reactive({
   errorMessage: ''
 })
 const reviewForm = reactive({ approved: true, comment: '' })
+const chatDrawerRef = ref<InstanceType<typeof AiChatDrawer> | null>(null)
+
+function openChat(task: FixTask) {
+  chatDrawerRef.value?.open(task.id, task.chatId)
+}
 
 function statusType(s: string): 'info' | 'primary' | 'success' | 'warning' | 'danger' {
   const map: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {

@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS `fix_task` (
   `workspace`       VARCHAR(512)     DEFAULT NULL        COMMENT '本机 Git 工作副本绝对路径，创建任务时从项目带入',
   `base_branch`     VARCHAR(128)     DEFAULT NULL        COMMENT '基线分支，默认 main',
   `work_branch`     VARCHAR(128)     DEFAULT NULL        COMMENT '修复工作分支',
+  `chat_id`         VARCHAR(64)      DEFAULT NULL        COMMENT 'Cursor 会话 ID，用于多轮对话续接',
   `status`          VARCHAR(32)  NOT NULL DEFAULT 'CREATED' COMMENT '任务状态：CREATED/ASSIGNED/FIXING/REVIEWING/FIXED/PENDING',
   `assignee`        VARCHAR(64)      DEFAULT NULL        COMMENT '执行器标识，如 cursor-executor',
   `acceptance`      TEXT             DEFAULT NULL        COMMENT '验收标准（JSON 数组文本）',
@@ -157,6 +158,24 @@ CREATE TABLE IF NOT EXISTS `fix_result` (
   UNIQUE KEY `uk_idempotency` (`idempotency_key`),
   KEY `idx_task_id` (`task_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='修复结果';
+
+-- -------------------------------------------------------------
+-- 4b. fix_chat_message 对话消息：AI 修复过程的问答与变更摘要
+--     用户可在同一 Cursor 会话中继续追加修改条件
+-- -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `fix_chat_message` (
+  `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `task_id`         BIGINT       NOT NULL                COMMENT '关联修复任务 ID',
+  `role`            VARCHAR(16)  NOT NULL                COMMENT '消息角色：USER / ASSISTANT / SYSTEM',
+  `content`         TEXT                                 COMMENT '消息正文（用户补充要求 / AI 修复说明）',
+  `changed_files`   TEXT                                 COMMENT '本轮变更文件列表',
+  `exec_succeeded`  TINYINT(1)   NOT NULL DEFAULT 0       COMMENT '本轮 AI 是否执行成功',
+  `error_message`   TEXT                                 COMMENT '本轮错误信息',
+  `duration_ms`     BIGINT       DEFAULT NULL            COMMENT '本轮执行耗时（毫秒）',
+  `created_at`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_task_id` (`task_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 修复对话消息';
 
 -- -------------------------------------------------------------
 -- 5. sync_log 同步日志：每次禅道同步的统计与异常

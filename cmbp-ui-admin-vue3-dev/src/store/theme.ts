@@ -17,6 +17,7 @@ export type TableSize = 'large' | 'default' | 'small'
 export type FontScale = 90 | 100 | 110 | 120
 export type ContentWidth = 'fluid' | 'wide' | 'compact'
 export type ThemeSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error'
+export type VisualStyle = 'aurora' | 'obsidian' | 'jade' | 'amber' | 'nebula' | 'minimal' | 'spring' | 'fireworks' | 'plum'
 
 export interface ListColumnConfig {
   order: string[]
@@ -61,6 +62,10 @@ export interface ThemeSettings {
   radius: number
   fontScale: FontScale
   contentWidth: ContentWidth
+  /** 全局视觉风格；点击风格卡片后写入 data-style 并影响所有页面 */
+  stylePreset: VisualStyle
+  /** 视觉风格兼容性迁移版本，不暴露到界面 */
+  styleFixVersion?: number
   /** 侧边栏宽度 px */
   sidebarWidth: number
   branding: BrandingSettings
@@ -71,6 +76,16 @@ export interface ThemeLookPreset {
   key: string
   label: string
   desc: string
+  patch: Partial<ThemeSettings>
+}
+
+export interface VisualStylePreset {
+  key: VisualStyle
+  label: string
+  desc: string
+  scene: string
+  gradient: string
+  swatch: string[]
   patch: Partial<ThemeSettings>
 }
 
@@ -87,6 +102,194 @@ export const PRIMARY_PRESETS: PrimaryPreset[] = [
   { key: 'orange', label: '活力橙', color: '#ea580c' },
   { key: 'purple', label: '典雅紫', color: '#7c3aed' },
   { key: 'red', label: '热情红', color: '#dc2626' }
+]
+
+/**
+ * 全局视觉风格预设。
+ * 点击后由 applyVisualStyle 一次性套用配色/深浅/圆角/侧栏，并写入 data-style；
+ * CSS 中同名字段负责更细的材质、光晕和组件质感，所有页面同步生效。
+ */
+export const STYLE_PRESETS: VisualStylePreset[] = [
+  {
+    key: 'aurora',
+    label: '极光青蓝',
+    desc: '清晨极光 · 清爽科技',
+    scene: '明亮工作台',
+    gradient: 'linear-gradient(135deg, #67e8f9 0%, #0284c7 52%, #0f172a 100%)',
+    swatch: ['#67e8f9', '#0284c7', '#0f172a'],
+    patch: {
+      stylePreset: 'aurora',
+      mode: 'light',
+      primary: 'blue',
+      primaryCustom: '#0b7285',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 12,
+      fontScale: 100,
+      contentWidth: 'fluid',
+      sidebarWidth: 220
+    }
+  },
+  {
+    key: 'obsidian',
+    label: '曜石深空',
+    desc: '深色指挥舱 · 沉稳克制',
+    scene: '夜间监控台',
+    gradient: 'linear-gradient(135deg, #38bdf8 0%, #6366f1 48%, #0b1120 100%)',
+    swatch: ['#38bdf8', '#6366f1', '#0b1120'],
+    patch: {
+      stylePreset: 'obsidian',
+      mode: 'dark',
+      primary: 'purple',
+      primaryCustom: '#7c3aed',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 10,
+      fontScale: 100,
+      contentWidth: 'fluid',
+      sidebarWidth: 220
+    }
+  },
+  {
+    key: 'jade',
+    label: '墨玉青碧',
+    desc: '玉石质感 · 雅致高级',
+    scene: '专注审阅',
+    gradient: 'linear-gradient(135deg, #a7f3d0 0%, #0f766e 55%, #052e2b 100%)',
+    swatch: ['#a7f3d0', '#0f766e', '#052e2b'],
+    patch: {
+      stylePreset: 'jade',
+      mode: 'light',
+      primary: 'custom',
+      primaryCustom: '#0f766e',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 14,
+      fontScale: 100,
+      contentWidth: 'wide',
+      sidebarWidth: 220
+    }
+  },
+  {
+    key: 'amber',
+    label: '鎏金暮色',
+    desc: '暖金灰调 · 商务大气',
+    scene: '管理驾驶舱',
+    gradient: 'linear-gradient(135deg, #fde68a 0%, #b45309 56%, #292524 100%)',
+    swatch: ['#fde68a', '#b45309', '#292524'],
+    patch: {
+      stylePreset: 'amber',
+      mode: 'light',
+      primary: 'custom',
+      primaryCustom: '#b45309',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 10,
+      fontScale: 100,
+      contentWidth: 'wide',
+      sidebarWidth: 220
+    }
+  },
+  {
+    key: 'nebula',
+    label: '星河紫夜',
+    desc: '紫粉霓虹 · 炫丽未来',
+    scene: '炫彩展示',
+    gradient: 'linear-gradient(135deg, #f472b6 0%, #7c3aed 48%, #22d3ee 100%)',
+    swatch: ['#f472b6', '#7c3aed', '#22d3ee'],
+    patch: {
+      stylePreset: 'nebula',
+      mode: 'dark',
+      primary: 'purple',
+      primaryCustom: '#7c3aed',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 16,
+      fontScale: 100,
+      contentWidth: 'fluid',
+      sidebarWidth: 230
+    }
+  },
+  {
+    key: 'minimal',
+    label: '云白极简',
+    desc: '纯净留白 · 专注高效',
+    scene: '轻量办公',
+    gradient: 'linear-gradient(135deg, #f8fafc 0%, #94a3b8 58%, #1e293b 100%)',
+    swatch: ['#f8fafc', '#94a3b8', '#1e293b'],
+    patch: {
+      stylePreset: 'minimal',
+      mode: 'light',
+      primary: 'blue',
+      primaryCustom: '#0b7285',
+      sidebar: 'light',
+      size: 'default',
+      radius: 8,
+      fontScale: 100,
+      contentWidth: 'wide',
+      sidebarWidth: 210
+    }
+  },
+  {
+    key: 'spring',
+    label: '新春红金',
+    desc: '中国红 × 鎏金 · 喜庆大气',
+    scene: '春节工作台',
+    gradient: 'linear-gradient(135deg, #fb7185 0%, #dc2626 38%, #b91c1c 62%, #fbbf24 100%)',
+    swatch: ['#fb7185', '#dc2626', '#fbbf24'],
+    patch: {
+      stylePreset: 'spring',
+      mode: 'light',
+      primary: 'custom',
+      primaryCustom: '#b91c1c',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 16,
+      fontScale: 100,
+      contentWidth: 'wide',
+      sidebarWidth: 220
+    }
+  },
+  {
+    key: 'fireworks',
+    label: '烟花夜色',
+    desc: '深蓝夜幕 × 烟花霓虹 · 节庆炫丽',
+    scene: '节日大屏',
+    gradient: 'linear-gradient(135deg, #fbbf24 0%, #f43f5e 38%, #7c3aed 68%, #22d3ee 100%)',
+    swatch: ['#fbbf24', '#f43f5e', '#22d3ee'],
+    patch: {
+      stylePreset: 'fireworks',
+      mode: 'dark',
+      primary: 'custom',
+      primaryCustom: '#be123c',
+      sidebar: 'dark',
+      size: 'default',
+      radius: 16,
+      fontScale: 100,
+      contentWidth: 'fluid',
+      sidebarWidth: 230
+    }
+  },
+  {
+    key: 'plum',
+    label: '瑞雪梅香',
+    desc: '冷雪青白 × 梅红点缀 · 清雅年味',
+    scene: '清雅节庆',
+    gradient: 'linear-gradient(135deg, #ffffff 0%, #e0f2fe 34%, #f8fafc 46%, #be123c 78%, #7f1d1d 100%)',
+    swatch: ['#ffffff', '#e0f2fe', '#be123c'],
+    patch: {
+      stylePreset: 'plum',
+      mode: 'light',
+      primary: 'custom',
+      primaryCustom: '#be123c',
+      sidebar: 'light',
+      size: 'default',
+      radius: 12,
+      fontScale: 100,
+      contentWidth: 'wide',
+      sidebarWidth: 220
+    }
+  }
 ]
 
 export const FONT_SCALE_OPTIONS: { value: FontScale; label: string }[] = [
@@ -148,6 +351,8 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   radius: 8,
   fontScale: 100,
   contentWidth: 'fluid',
+  stylePreset: 'aurora',
+  styleFixVersion: 1,
   sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
   branding: { ...DEFAULT_BRANDING },
   lists: DEFAULT_LIST_SETTINGS
@@ -304,6 +509,12 @@ function normalizeFontScale(value: unknown): FontScale {
   return allowed.includes(value as FontScale) ? (value as FontScale) : DEFAULT_THEME_SETTINGS.fontScale
 }
 
+function normalizeVisualStyle(value: unknown): VisualStyle {
+  return STYLE_PRESETS.some(item => item.key === value)
+    ? value as VisualStyle
+    : DEFAULT_THEME_SETTINGS.stylePreset
+}
+
 function normalizeContentWidth(value: unknown): ContentWidth {
   const allowed: ContentWidth[] = ['fluid', 'wide', 'compact']
   return allowed.includes(value as ContentWidth) ? (value as ContentWidth) : DEFAULT_THEME_SETTINGS.contentWidth
@@ -329,6 +540,7 @@ function normalizeThemeFields(raw: Partial<ThemeSettings> | null | undefined): P
   const next: Partial<ThemeSettings> = { ...raw }
   next.fontScale = normalizeFontScale(raw.fontScale)
   next.contentWidth = normalizeContentWidth(raw.contentWidth)
+  if ('stylePreset' in raw) next.stylePreset = normalizeVisualStyle(raw.stylePreset)
   next.sidebarWidth = normalizeSidebarWidth(raw.sidebarWidth)
   if (raw.branding) next.branding = normalizeBranding(raw.branding)
   next.primaryCustom = typeof raw.primaryCustom === 'string' && isHexColor(raw.primaryCustom)
@@ -358,6 +570,7 @@ export function applyTheme(): void {
   const width = `${normalizeSidebarWidth(themeState.sidebarWidth)}px`
 
   root.classList.toggle('dark', dark)
+  root.dataset.style = themeState.stylePreset || DEFAULT_THEME_SETTINGS.stylePreset
   root.dataset.sidebar = themeState.sidebar
   root.dataset.contentWidth = themeState.contentWidth
   root.style.setProperty('--bf-primary', color)
@@ -390,6 +603,12 @@ function parseSettings(raw: string | null): Partial<ThemeSettings> | null {
   } catch {
     return null
   }
+}
+
+/** 修正早期「瑞雪梅香」预设误带深色侧栏的问题，仅迁移一次，不覆盖用户后续手动设置 */
+function migrateStyleSettings(raw: Partial<ThemeSettings> | null): Partial<ThemeSettings> | null {
+  if (!raw || raw.stylePreset !== 'plum' || raw.styleFixVersion === 1) return raw
+  return { ...raw, sidebar: 'light', styleFixVersion: 1 }
 }
 
 type LegacyListSettings = ListSettings & { columns?: Record<string, ListColumnConfig> }
@@ -531,6 +750,13 @@ export function setPrimaryCustom(hex: string): void {
   updateTheme({ primary: 'custom', primaryCustom: hex })
 }
 
+/** 点击视觉风格卡片：一次性套用配色、深浅、圆角与侧栏配置，全局立即生效 */
+export function applyVisualStyle(key: VisualStyle): void {
+  const preset = STYLE_PRESETS.find(item => item.key === key)
+  if (!preset) return
+  updateTheme(preset.patch)
+}
+
 /** 一键套用外观预设（保留品牌与列表列配置） */
 export function applyThemeLookPreset(key: string): void {
   const preset = THEME_LOOK_PRESETS.find(item => item.key === key)
@@ -626,14 +852,14 @@ export function updateFuzzySettings(patch: Partial<FuzzySettings>): void {
 /** 应用启动：本地缓存即时渲染，再按 组织默认 ← 个人 覆盖 */
 export async function loadTheme(): Promise<void> {
   suppressAutoSave = true
-  const cached = parseSettings(localStorage.getItem(storageKey()))
+  const cached = migrateStyleSettings(parseSettings(localStorage.getItem(storageKey())))
   merge({ ...DEFAULT_THEME_SETTINGS, ...(cached || {}) })
   applyTheme()
 
   let orgDefault: Partial<ThemeSettings> | null = null
   try {
     const orgRes = await getOrgDefaultThemeApi()
-    orgDefault = parseSettings(orgRes?.data ?? null)
+    orgDefault = migrateStyleSettings(parseSettings(orgRes?.data ?? null))
   } catch {
     orgDefault = null
   }
@@ -644,10 +870,10 @@ export async function loadTheme(): Promise<void> {
 
     if (loggedIn && import.meta.env.VITE_USE_MOCK !== 'true') {
       const res = await getThemeApi()
-      personal = parseSettings(res?.data ?? null)
+      personal = migrateStyleSettings(parseSettings(res?.data ?? null))
     } else if (import.meta.env.VITE_USE_MOCK === 'true') {
       const res = await getThemeApi()
-      personal = parseSettings(res?.data ?? null)
+      personal = migrateStyleSettings(parseSettings(res?.data ?? null))
     }
 
     if (personal) {
