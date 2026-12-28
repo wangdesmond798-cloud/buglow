@@ -43,12 +43,26 @@ export function ignoreBug(id: number): Promise<R<void>> {
   return (USE_MOCK ? mock.ignoreBug(id) : http.post(`/bugs/${id}/ignore`)) as Promise<R<void>>
 }
 
-export function runSync(): Promise<R<{ fetched: number; inserted: number; updated: number; skipped: number; skippedProjects?: number; storyInserted?: number; storyUpdated?: number; sharedImages?: number; sharedImagesTotal?: number; error?: string }>> {
+export function runSync(): Promise<R<{ fetched: number; inserted: number; updated: number; skipped: number; skippedProjects?: number; storyInserted?: number; storyUpdated?: number; sharedImages?: number; sharedImagesTotal?: number; historyQueued?: number; error?: string }>> {
   return USE_MOCK ? mock.runSync() : http.post('/sync/run')
 }
 
 export function getSyncLogs(): Promise<R<SyncLog[]>> {
   return USE_MOCK ? mock.getSyncLogs() : http.get('/sync/logs')
+}
+
+/** 禅道操作历史后台补拉进度 */
+export function getSyncHistoryStatus(): Promise<R<{ running: boolean; total: number; done: number; rows: number; failed: number; lastError: string }>> {
+  return USE_MOCK
+    ? Promise.resolve({ code: 0, message: 'ok', data: { running: false, total: 0, done: 0, rows: 0, failed: 0, lastError: '' } })
+    : http.get('/sync/history-status')
+}
+
+/** 手动补拉全部本地缺陷的禅道操作历史（含时间、备注与截图） */
+export function syncAllBugHistories(): Promise<R<{ running: boolean; total: number; done: number; rows: number; failed: number; lastError: string }>> {
+  return USE_MOCK
+    ? getSyncHistoryStatus()
+    : http.post('/sync/history/sync-all')
 }
 
 export function createTask(req: {

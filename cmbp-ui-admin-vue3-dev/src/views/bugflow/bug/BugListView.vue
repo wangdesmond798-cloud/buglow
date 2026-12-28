@@ -206,9 +206,19 @@
         <div v-else class="muted">暂无描述</div>
         <div class="history-head">
           <h4>历史记录</h4>
-          <el-button link type="primary" :loading="loadingHistory" @click="current && loadBugHistory(current.id, true)">
-            从禅道刷新
-          </el-button>
+          <div class="history-actions">
+            <el-button link type="primary" :loading="loadingHistory" @click="current && loadBugHistory(current.id, true)">
+              从禅道刷新
+            </el-button>
+            <el-button link type="primary" :loading="pullingAllHistory" @click="pullAllHistories">
+              补拉全部历史
+            </el-button>
+          </div>
+        </div>
+        <div v-if="historyProgress && (historyProgress.running || historyProgress.done)" class="history-progress">
+          后台补拉历史：{{ historyProgress.done }} / {{ historyProgress.total }} 条缺陷，已入库 {{ historyProgress.rows }} 条记录
+          <span v-if="historyProgress.running">（进行中）</span>
+          <span v-else-if="historyProgress.failed">（失败 {{ historyProgress.failed }} 条）</span>
         </div>
         <el-timeline v-if="bugHistories.length" class="bug-history-timeline">
           <el-timeline-item
@@ -220,16 +230,17 @@
             <div class="history-item">
               <span class="history-actor">{{ h.actor || '未知' }}</span>
               <el-tag v-if="h.actionName" size="small" type="info">{{ h.actionName }}</el-tag>
-              <div v-if="h.descHtml" class="history-rich" v-html="h.descHtml"></div>
+              <div v-if="h.descHtml" class="history-rich" v-html="h.descHtml" @click="onStepsClick"></div>
               <div
                 v-if="h.comment && h.comment !== h.descHtml"
                 class="history-rich history-comment"
                 v-html="h.comment"
+                @click="onStepsClick"
               ></div>
             </div>
           </el-timeline-item>
         </el-timeline>
-        <div v-else class="muted">暂无历史记录（同步缺陷时自动补拉，也可点击「从禅道刷新」）</div>
+        <div v-else class="muted">暂无历史记录（同步缺陷时自动补拉，也可点击「补拉全部历史」）</div>
         <el-dialog v-model="imagePreview" title="截图预览" width="min(90vw, 1000px)" append-to-body>
           <img v-if="previewUrl" :src="previewUrl" style="width: 100%" />
         </el-dialog>
@@ -580,6 +591,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import {
   getBugs, getBugStats, getBugTasks, getBugHistory, syncBugHistory, getModules,
+  getSyncHistoryStatus, syncAllBugHistories,
   createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi,
   markLocalAiResolved as markLocalAiResolvedApi, runSync,
   batchFixBug, getBatchFix, cancelBatchFix,
@@ -613,6 +625,9 @@ const current = ref<BugItem | null>(null)
 const bugTasks = ref<FixTask[]>([])
 const bugHistories = ref<BugHistory[]>([])
 const loadingHistory = ref(false)
+const historyProgress = ref<{ running: boolean; total: number; done: number; rows: number; failed: number; lastError: string } | null>(null)
+const pullingAllHistory = ref(false)
+let historyProgressTimer: ReturnType<typeof setInterval> | null = null
 const autoFixingId = ref<number | null>(null)
 const autoFixResult = ref<AutoFixResult | null>(null)
 const autoFixElapsed = ref(0)
@@ -1086,12 +1101,14 @@ async function sync() {
     const skipTip = d?.skippedProjects ? `，跳过 ${d.skippedProjects} 个未配置项目` : ''
     const sharedTip = d?.sharedImagesTotal !== undefined
       ? `，共享截图 +${d.sharedImages ?? 0} / 共 ${d.sharedImagesTotal} 张` : ''
-    const countTip = `新增 ${d?.inserted ?? 0}，更新 ${d?.updated ?? 0}${skipTip}${sharedTip}`
+    const historyTip = d?.historyQueued ? `，后台补拉历史 ${d.historyQueued} 条缺陷` : ''
+    const countTip = `新增 ${d?.inserted ?? 0}，更新 ${d?.updated ?? 0}${skipTip}${sharedTip}${historyTip}`
     if (d?.error) {
       ElMessage.warning(`部分项目同步失败：${d.error}（${countTip}）`)
     } else {
       ElMessage.success(`同步完成：${countTip}`)
     }
+    if (d?.historyQueued) startHistoryProgressPoll()
     await load()
   } finally {
     syncing.value = false
@@ -1123,7 +1140,54 @@ async function loadBugHistory(id: number, force = false) {
   }
 }
 
-/** 点击复现步骤里的截图时放大预览 */
+function stopHistoryProgressPoll() {
+  if (historyProgressTimer !== null) {
+    clearInterval(historyProgressTimer)
+    historyProgressTimer = null
+  }
+}
+
+/** 轮询后台历史补拉进度，完成后刷新当前缺陷的历史记录 */
+function startHistoryProgressPoll() {
+  stopHistoryProgressPoll()
+  let refreshed = false
+  const tick = async () => {
+    try {
+      const status = (await getSyncHistoryStatus()).data
+      if (!status) return
+      historyProgress.value = status
+      if (!status.running) {
+        stopHistoryProgressPoll()
+        if (!refreshed && status.rows > 0) {
+          refreshed = true
+          if (current.value && detailVisible.value) {
+            await loadBugHistory(current.value.id, false)
+          }
+        }
+      }
+    } catch {
+      stopHistoryProgressPoll()
+    }
+  }
+  void tick()
+  historyProgressTimer = setInterval(tick, 3000)
+}
+
+/** 手动补拉全部本地缺陷的禅道操作历史（时间、备注、截图） */
+async function pullAllHistories() {
+  pullingAllHistory.value = true
+  try {
+    historyProgress.value = (await syncAllBugHistories()).data || null
+    ElMessage.success('已启动禅道历史补拉，完成后将自动显示')
+    startHistoryProgressPoll()
+  } catch {
+    ElMessage.error('启动历史补拉失败')
+  } finally {
+    pullingAllHistory.value = false
+  }
+}
+
+/** 点击复现步骤或历史备注里的截图时放大预览 */
 function onStepsClick(e: MouseEvent) {
   const target = e.target as HTMLElement
   if (target.tagName === 'IMG') {
@@ -1277,6 +1341,7 @@ onMounted(async () => {
 onUnmounted(() => {
   stopBatchPolling()
   stopDispatchPolling()
+  stopHistoryProgressPoll()
   if (autoFixTimer !== null) clearInterval(autoFixTimer)
 })
 </script>
@@ -1612,13 +1677,15 @@ html.dark .stat-value {
 .steps-html :deep(ul), .steps-html :deep(ol) { padding-left: 20px; margin: 4px 0; }
 .history-head { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; }
 .history-head h4 { margin: 0; }
+.history-actions { display: flex; align-items: center; gap: 10px; }
+.history-progress { margin: 6px 0 2px; font-size: 12px; color: var(--bf-primary); }
 .bug-history-timeline { padding-left: 4px; }
 .history-item { font-size: 13px; line-height: 1.6; }
 .history-actor { font-weight: 600; margin-right: 8px; }
 .history-rich { margin-top: 4px; word-break: break-word; color: var(--bf-text); }
 .history-rich :deep(p) { margin: 2px 0; }
 .history-rich :deep(strong), .history-rich :deep(b) { font-weight: 700; }
-.history-rich :deep(img) { max-width: 100%; height: auto; border-radius: 4px; border: 1px solid var(--bf-border); }
+.history-rich :deep(img) { max-width: 100%; height: auto; border-radius: 4px; border: 1px solid var(--bf-border); cursor: zoom-in; }
 .history-comment { color: var(--bf-text); }
 .muted { color: var(--bf-muted); font-size: 12px; }
 .status-tags { display: flex; gap: 4px; flex-wrap: wrap; }
