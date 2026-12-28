@@ -39,6 +39,7 @@ public class SyncService {
     private final SyncLogMapper syncLogMapper;
     private final CredentialCrypto credentialCrypto;
     private final ZentaoImageService zentaoImageService;
+    private final SharedImageService sharedImageService;
     private final ZentaoHtmlSanitizer htmlSanitizer;
     private final BugHistoryService bugHistoryService;
 
@@ -133,6 +134,15 @@ public class SyncService {
                     result.appendError(msg);
                     log.warn(msg);
                 }
+            }
+            // 同步者本机的历史截图一并补入共享库，供其他成员本机按需落地
+            try {
+                int shared = sharedImageService.shareLocalDirectory();
+                if (shared > 0) {
+                    log.info("同步完成，本机已有截图补入共享库 {} 张", shared);
+                }
+            } catch (Exception e) {
+                log.warn("本机已有截图补入共享库失败: {}", e.getMessage());
             }
             if (!historyJobs.isEmpty() && historyRunning.compareAndSet(false, true)) {
                 List<PendingHistory> jobs = List.copyOf(historyJobs);
