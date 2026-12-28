@@ -29,12 +29,14 @@ public class ZentaoImageService {
             "(?:\\{(\\d+)\\.\\w+\\})|(?:file-read-(\\d+)\\.)|(?:files/(\\d+))|(?:zentao-(\\d+)\\.)");
 
     private final ZentaoClient zentaoClient;
+    private final SharedImageService sharedImageService;
 
     @Value("${bugflow.upload-dir:${user.dir}/uploads/zentao}")
     private String uploadDir;
 
-    public ZentaoImageService(ZentaoClient zentaoClient) {
+    public ZentaoImageService(ZentaoClient zentaoClient, SharedImageService sharedImageService) {
         this.zentaoClient = zentaoClient;
+        this.sharedImageService = sharedImageService;
     }
 
     /**
@@ -91,6 +93,8 @@ public class ZentaoImageService {
         } catch (IOException e) {
             throw new IOException("写入本地图片失败: " + e.getMessage(), e);
         }
+        // 同步者本机落地后同步写入共享库，其他成员本机缺图时可自动拉取
+        sharedImageService.save(fileId, localName, "image/png", file.bytes());
     }
 
     /** 把同一 fileId 的 {id.ext} / file-read-id.ext / files/id 三种引用统一替换为本地 URL */

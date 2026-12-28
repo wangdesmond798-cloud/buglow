@@ -4,12 +4,12 @@ import cn.bugflow.bug.entity.Bug;
 import cn.bugflow.bug.entity.ProjectModule;
 import cn.bugflow.bug.mapper.BugMapper;
 import cn.bugflow.bug.mapper.ProjectModuleMapper;
+import cn.bugflow.bug.service.SharedImageService;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.entity.FixTask;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -45,9 +45,7 @@ public class CursorCliExecutor {
     private final AiProviderService providerService;
     private final ProjectModuleMapper moduleMapper;
     private final BugMapper bugMapper;
-
-    @Value("${bugflow.upload-dir:${user.dir}/uploads/zentao}")
-    private String uploadDir;
+    private final SharedImageService sharedImageService;
 
     public boolean isEnabled() {
         return providerService.isEnabled("cursor");
@@ -87,29 +85,54 @@ public class CursorCliExecutor {
                 instructionsBlock(bug.getModuleId()));
     }
 
-    /** 把前端相对图片地址换成 Cursor 可直接读取的本机绝对路径，并提示先读图再改代码 */
+    /**
+     * 把前端相对图片地址换成当前电脑可直接读取的本机绝对路径：
+     * 本机缓存没有时先从共享库 zentao_image 落地到当前电脑，保证同事同步的截图在本机也能被 Cursor 读取。
+     */
     private String stepsForPrompt(String steps) {
         if (!StringUtils.hasText(steps)) return "";
-        String dir = uploadDir == null || uploadDir.isBlank() ? "uploads/zentao" : uploadDir;
-        Path base = Path.of(dir).toAbsolutePath().normalize();
         Matcher matcher = STEP_IMAGE.matcher(steps);
         StringBuffer out = new StringBuffer();
         Set<String> readable = new LinkedHashSet<>();
+        int missing = 0;
         while (matcher.find()) {
             String name = matcher.group(1);
-            Path file = base.resolve(name).normalize();
-            boolean exists = Files.isRegularFile(file);
-            String abs = file.toString().replace('\\', '/');
-            if (exists) readable.add(abs);
-            matcher.appendReplacement(out, Matcher.quoteReplacement(
-                    exists ? abs : abs + "（本地截图缺失，无法查看）"));
+            Path file = sharedImageService.ensureLocal(name);
+            if (file != null) {
+                String abs = file.toAbsolutePath().normalize().toString().replace('\\', '/');
+                readable.add(abs);
+                matcher.appendReplacement(out, Matcher.quoteReplacement(abs));
+            } else {
+                missing++;
+                matcher.appendReplacement(out, Matcher.quoteReplacement(
+                        "/api/files/zentao/" + name + "（本机与共享库均缺此截图，无法查看）"));
+            }
         }
         matcher.appendTail(out);
         if (!readable.isEmpty()) {
             out.append("\n本机截图绝对路径（请先用文件读取工具查看这些图片，再按图修改代码）：")
                     .append(String.join("；", readable));
         }
+        if (missing > 0) {
+            out.append("\n注意：有 ").append(missing)
+                    .append(" 张截图缺失，请结合复现步骤文字与其他可见截图分析，不要臆测截图内容。");
+        }
         return out.toString();
+    }
+
+    /** 对话追问时补上该缺陷当前电脑可见的截图绝对路径 */
+    private String imagesHint(Bug bug) {
+        if (bug == null || !StringUtils.hasText(bug.getSteps())) return "";
+        Matcher matcher = STEP_IMAGE.matcher(bug.getSteps());
+        Set<String> readable = new LinkedHashSet<>();
+        while (matcher.find()) {
+            Path file = sharedImageService.ensureLocal(matcher.group(1));
+            if (file != null) {
+                readable.add(file.toAbsolutePath().normalize().toString().replace('\\', '/'));
+            }
+        }
+        return readable.isEmpty() ? ""
+                : "\n相关缺陷截图（如需对照请先读取）：" + String.join("；", readable) + "\n";
     }
 
     /** 对话追问：把用户本轮输入直接发给 Cursor，在当前会话上下文中继续修改 */
@@ -123,6 +146,7 @@ public class CursorCliExecutor {
             moduleId = bug.getModuleId();
         }
         String prompt = userMessage + "\n\n严格约束：只在当前本地工作区修改代码，禁止执行 git commit、git push、git pull、git fetch 以及任何 Git 操作；验证与提交上传一律由用户手动完成。"
+                + imagesHint(bug)
                 + instructionsBlock(moduleId)
                 + "反馈要求：全程用中文，简明扼要；按「修改」「变更文件」「验证建议」三段组织，只列关键要点，不要复述需求原文、不要贴大段代码、不要输出思考过程，总长度控制在 1200 字以内。";
         String targetWorkspace = task.getWorkspace() == null || task.getWorkspace().isBlank()
