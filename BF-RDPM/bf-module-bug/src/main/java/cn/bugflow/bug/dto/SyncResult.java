@@ -17,6 +17,8 @@ public class SyncResult {
     private int sharedImages;
     /** 共享库当前截图总数 */
     private int sharedImagesTotal;
+    /** 后台已提交补拉历史的缺陷数 */
+    private int historyQueued;
     private String error;
 
     /** 累积多个项目的错误，用分号分隔，避免只保留最后一条 */

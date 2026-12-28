@@ -14,6 +14,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** 禅道缺陷历史记录（操作日志、备注、字段变更）拉取与查询 */
 @Slf4j
@@ -35,7 +38,16 @@ public class BugHistoryService {
                 .orderByAsc(BugHistory::getActionId));
     }
 
-    /** 从禅道 session JSON 补拉单个缺陷的操作历史并幂等落库，返回本次新增/更新条数 */
+    /** 已拉取过历史的禅道缺陷 ID 集合，用于跳过重复请求 */
+    public Set<Long> syncedBugIds() {
+        return historyMapper.selectList(Wrappers.<BugHistory>lambdaQuery()
+                .select(BugHistory::getSourceBugId)).stream()
+                .map(BugHistory::getSourceBugId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    /** 从禅道 session JSON 补拉单个缺陷的操作历史并幂等落库；返回新增/更新条数，-1 表示禅道拉取失败 */
     public int sync(ZentaoConnection conn, Long sourceBugId) {
         if (conn == null || !conn.configured() || sourceBugId == null) return 0;
         Map<String, Object> view;
@@ -43,7 +55,11 @@ public class BugHistoryService {
             view = zentaoClient.fetchBugViewJson(conn, sourceBugId);
         } catch (Exception e) {
             log.warn("拉取禅道缺陷历史失败 bugId={}: {}", sourceBugId, e.getMessage());
-            return 0;
+            return -1;
+        }
+        if (view == null) {
+            log.warn("拉取禅道缺陷历史为空 bugId={}（检查禅道地址/账号密码/session JSON 权限）", sourceBugId);
+            return -1;
         }
         List<Map<String, Object>> actions = extractActions(view);
         if (actions.isEmpty()) return 0;
@@ -58,13 +74,14 @@ public class BugHistoryService {
                 BugHistory row = new BugHistory();
                 row.setSourceBugId(sourceBugId);
                 row.setActionId(actionId);
-                row.setActor(asStr(item.get("actor")));
+                row.setActor(asStr(firstNonNull(item.get("actor"), item.get("actorName"),
+                        item.get("account"), item.get("realname"))));
                 String actionCode = asStr(item.get("action"));
                 row.setAction(actionCode);
                 row.setActionName(actionName(actionCode, item.get("actionName")));
-                row.setActionDate(asDateTime(item.get("date")));
-                String comment = rich(item.get("comment"), conn);
-                String desc = rich(item.get("desc") != null ? item.get("desc") : item.get("descHtml"), conn);
+                row.setActionDate(asDateTime(firstNonNull(item.get("date"), item.get("actionDate"), item.get("addedDate"))));
+                String comment = rich(firstNonNull(item.get("comment"), item.get("commentHtml")), conn);
+                String desc = rich(firstNonNull(item.get("desc"), item.get("descHtml"), item.get("text")), conn);
                 row.setComment(comment);
                 row.setDescHtml(desc);
                 row.setHistoryJson(toJson(item.get("history")));
@@ -93,18 +110,12 @@ public class BugHistoryService {
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> extractActions(Map<String, Object> view) {
         if (view == null) return List.of();
-        Object data = view.get("data");
-        // 兼容禅道把 data 二次编码为 JSON 字符串的老版 session 响应
-        if (data instanceof String text && !text.isBlank()) {
-            try {
-                data = objectMapper.readValue(text, Object.class);
-            } catch (Exception ignored) {
-                // 保持原值，后续按普通字段兜底
-            }
-        }
-        Map<String, Object> root = data instanceof Map<?, ?> d ? (Map<String, Object>) d : view;
+        Map<String, Object> root = asMapDeep(view.get("data"));
+        if (root == null) root = asMapDeep(view.get("result"));
+        if (root == null) root = view;
         Object actions = firstNonNull(root.get("actions"), root.get("action"),
-                nestedActions(root.get("bug")), nestedActions(view.get("bug")));
+                nestedActions(root.get("bug")), nestedActions(root.get("data")),
+                nestedActions(view.get("bug")), root.get("historyActions"));
         if (actions == null) return List.of();
         List<Map<String, Object>> result = new ArrayList<>();
         if (actions instanceof List<?> list) {
@@ -129,6 +140,25 @@ public class BugHistoryService {
     @SuppressWarnings("unchecked")
     private Object nestedActions(Object bug) {
         return bug instanceof Map<?, ?> m ? ((Map<String, Object>) m).get("actions") : null;
+    }
+
+    /** 禅道老版 session JSON 的 data 可能被二次编码成 JSON 字符串，逐层解包 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> asMapDeep(Object value) {
+        Object cur = value;
+        for (int i = 0; i < 3 && cur != null; i++) {
+            if (cur instanceof Map<?, ?> map) return (Map<String, Object>) map;
+            if (cur instanceof String text && !text.isBlank()) {
+                try {
+                    cur = objectMapper.readValue(text, Object.class);
+                } catch (Exception e) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+        }
+        return null;
     }
 
     private Object firstNonNull(Object... values) {

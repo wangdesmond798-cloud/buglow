@@ -73,7 +73,7 @@ public class ZentaoImageService {
             }
         }
         // 去掉禅道图片缩放的 onload 属性，避免与本地样式冲突
-        return result.replace(" onload=\"setImageSize(this,0)\"", "");
+        return result.replaceAll("(?i)\\s+onload\\s*=\\s*(?:\"setImageSize\\([^)]*\\)\"|'setImageSize\\([^)]*\\)')", "");
     }
 
     /** 下载并缓存图片；已存在则跳过 */
@@ -83,9 +83,19 @@ public class ZentaoImageService {
         if (Files.exists(target) && target.toFile().length() > 0) {
             return;
         }
-        ZentaoClient.FileBytes file = zentaoClient.downloadFile(conn, fileId);
-        if (file.isEmpty()) {
-            throw new IOException("禅道返回空文件");
+        ZentaoClient.FileBytes file;
+        try {
+            file = zentaoClient.downloadFile(conn, fileId);
+            if (file.isEmpty()) {
+                throw new IOException("禅道返回空文件");
+            }
+        } catch (Exception e) {
+            // 历史备注里常出现 file-read-{id}.png，老版本禅道需走 session 通道下载
+            log.warn("REST 下载禅道图片失败 fileId={}，尝试老版 session 通道: {}", fileId, e.getMessage());
+            file = zentaoClient.downloadFileLegacy(conn, fileId);
+            if (file.isEmpty()) {
+                throw new IOException("禅道返回空文件");
+            }
         }
         try {
             Files.createDirectories(dir);
@@ -97,13 +107,15 @@ public class ZentaoImageService {
         sharedImageService.save(fileId, localName, "image/png", file.bytes());
     }
 
-    /** 把同一 fileId 的 {id.ext} / file-read-id.ext / files/id 三种引用统一替换为本地 URL */
+    /** 把同一 fileId 的所有引用形态统一替换为本地 URL（含带禅道域名前缀的绝对地址） */
     private String replaceAllFileRefs(String html, String fileId, String localUrl) {
         String result = html;
-        result = result.replaceAll("/api/files/zentao/zentao-" + fileId + "\\.\\w+", localUrl);
+        result = result.replaceAll("(?i)/api/files/zentao/zentao-" + fileId + "\\.\\w+", localUrl);
+        result = result.replaceAll("(?i)https?://[^\\s\"'<>]*?(?:file-read-" + fileId
+                + "\\.\\w+|files/" + fileId + "(?![\\d]))[^\\s\"'<>]*", localUrl);
         result = result.replaceAll("\\{" + fileId + "\\.\\w+\\}", localUrl);
-        result = result.replaceAll("file-read-" + fileId + "\\.\\w+", localUrl);
-        result = result.replaceAll("(?:/api\\.php/v1/)?files/" + fileId + "(?![\\d])", localUrl);
+        result = result.replaceAll("(?i)file-read-" + fileId + "\\.\\w+", localUrl);
+        result = result.replaceAll("(?i)(?:api\\.php/v1/)?files/" + fileId + "(?![\\d])", localUrl);
         return result;
     }
 

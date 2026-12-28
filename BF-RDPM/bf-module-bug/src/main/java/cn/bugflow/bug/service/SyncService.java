@@ -21,11 +21,16 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Slf4j
 @Service
@@ -50,6 +55,11 @@ public class SyncService {
         return t;
     });
     private final AtomicBoolean historyRunning = new AtomicBoolean(false);
+    private final AtomicLong historyBugsDone = new AtomicLong(0);
+    private final AtomicLong historyRowsAdded = new AtomicLong(0);
+    private final AtomicInteger historyBugsFailed = new AtomicInteger(0);
+    private volatile long historyTotal = 0;
+    private volatile String historyLastError = null;
 
     @Value("${zentao.sync-enabled:false}")
     private boolean syncEnabled;
@@ -82,8 +92,6 @@ public class SyncService {
                     Wrappers.<ProjectModule>lambdaQuery()
                             .eq(ProjectModule::getEnabled, 1)
                             .isNotNull(ProjectModule::getZentaoProductId));
-            List<PendingHistory> historyJobs = new ArrayList<>();
-
             for (ProjectModule module : modules) {
                 // 未配置连接的项目直接跳过，避免单个项目拖垮整批同步
                 ZentaoConnection conn = connectionFor(module);
@@ -106,10 +114,6 @@ public class SyncService {
                         result.setFetched(result.getFetched() + rows.size());
                         for (Map<String, Object> row : rows) {
                             applyRow(module, row, result, conn);
-                            Long sourceId = asLong(row.get("id"));
-                            if (sourceId != null) {
-                                historyJobs.add(new PendingHistory(conn, sourceId));
-                            }
                         }
                         page++;
                     }
@@ -144,16 +148,8 @@ public class SyncService {
             } catch (Exception e) {
                 log.warn("本机已有截图补入共享库失败: {}", e.getMessage());
             }
-            if (!historyJobs.isEmpty() && historyRunning.compareAndSet(false, true)) {
-                List<PendingHistory> jobs = List.copyOf(historyJobs);
-                historyExecutor.submit(() -> {
-                    try {
-                        syncHistories(jobs);
-                    } finally {
-                        historyRunning.set(false);
-                    }
-                });
-            }
+            // 历史补拉只针对本地已入库的缺陷，后台单线程串行执行，不阻塞同步接口返回
+            result.setHistoryQueued(submitHistorySync("sync"));
         } catch (Exception e) {
             result.setError(e.getMessage());
             log.warn("同步失败: {}", e.getMessage());
@@ -369,17 +365,99 @@ public class SyncService {
         };
     }
 
+    /**
+     * 提交后台单线程历史补拉：只处理本地已入库、且尚无历史记录的缺陷，
+     * 避免对禅道全量列表（含大量非本系统缺陷）逐个请求造成卡死。
+     */
+    private int submitHistorySync(String source) {
+        if (!historyRunning.compareAndSet(false, true)) {
+            log.info("禅道历史补拉仍在进行，跳过重复提交（触发源：{}）", source);
+            return 0;
+        }
+        try {
+            List<Bug> bugs = bugMapper.selectList(Wrappers.<Bug>lambdaQuery()
+                    .eq(Bug::getSourceSystem, "zentao")
+                    .select(Bug::getModuleId, Bug::getSourceBugId)
+                    .orderByDesc(Bug::getChangedDate));
+            Set<Long> synced = bugHistoryService.syncedBugIds();
+            Map<Long, ProjectModule> moduleCache = new HashMap<>();
+            List<HistoryJob> jobs = new ArrayList<>();
+            Set<Long> seen = new HashSet<>();
+            for (Bug b : bugs) {
+                Long sid = b.getSourceBugId();
+                if (sid == null || !seen.add(sid) || synced.contains(sid)) continue;
+                ProjectModule module = moduleCache.computeIfAbsent(b.getModuleId(), moduleMapper::selectById);
+                if (module == null) continue;
+                ZentaoConnection conn = connectionFor(module);
+                if (conn == null || !conn.configured()) continue;
+                jobs.add(new HistoryJob(conn, sid));
+            }
+            historyTotal = jobs.size();
+            historyBugsDone.set(0);
+            historyRowsAdded.set(0);
+            historyBugsFailed.set(0);
+            historyLastError = null;
+            historyExecutor.submit(() -> {
+                try {
+                    runHistoryJobs(jobs);
+                } finally {
+                    historyRunning.set(false);
+                }
+            });
+            log.info("提交禅道历史补拉 {} 条缺陷（触发源：{}）", jobs.size(), source);
+            return jobs.size();
+        } catch (Exception e) {
+            historyRunning.set(false);
+            log.warn("提交禅道历史补拉失败: {}", e.getMessage());
+            return 0;
+        }
+    }
+
     /** 后台串行补拉每个缺陷的操作历史与评论；单条失败不影响其它缺陷 */
-    private void syncHistories(List<PendingHistory> jobs) {
+    private void runHistoryJobs(List<HistoryJob> jobs) {
         int changed = 0;
-        for (PendingHistory job : jobs) {
+        for (HistoryJob job : jobs) {
             try {
-                changed += bugHistoryService.sync(job.conn(), job.sourceBugId());
+                int n = bugHistoryService.sync(job.conn(), job.sourceBugId());
+                if (n < 0) {
+                    historyBugsFailed.incrementAndGet();
+                } else {
+                    changed += n;
+                    historyRowsAdded.addAndGet(n);
+                }
             } catch (Exception e) {
+                historyBugsFailed.incrementAndGet();
+                historyLastError = "bugId=" + job.sourceBugId() + "：" + e.getMessage();
                 log.warn("补拉禅道缺陷历史失败 bugId={}: {}", job.sourceBugId(), e.getMessage());
+            } finally {
+                historyBugsDone.incrementAndGet();
             }
         }
-        log.info("禅道缺陷历史补拉完成 bugs={} 条数={}", jobs.size(), changed);
+        // 历史截图落地后回填共享库，确保其他成员本机缺图时可从共享库拉取
+        try {
+            sharedImageService.shareLocalDirectory();
+        } catch (Exception e) {
+            log.warn("历史补拉后本机截图回填共享库失败: {}", e.getMessage());
+        }
+        log.info("禅道历史补拉完成 bugs={} 新增记录={} 失败={}", jobs.size(), changed, historyBugsFailed.get());
+    }
+
+    /** 历史补拉实时进度，供前端展示与轮询 */
+    public Map<String, Object> historyStatus() {
+        Map<String, Object> status = new HashMap<>();
+        status.put("running", historyRunning.get());
+        status.put("total", historyTotal);
+        status.put("done", historyBugsDone.get());
+        status.put("rows", historyRowsAdded.get());
+        status.put("failed", historyBugsFailed.get());
+        status.put("lastError", historyLastError == null ? "" : historyLastError);
+        return status;
+    }
+
+    /** 手动触发一次全量历史补拉（仅补尚无历史的缺陷） */
+    public Map<String, Object> syncAllHistories() {
+        submitHistorySync("manual");
+        return historyStatus();
     }
 
     /** 详情打开时按需立即补拉单个缺陷的历史记录 */
@@ -402,7 +480,7 @@ public class SyncService {
         return bugHistoryService.listByBug(bug.getSourceBugId());
     }
 
-    private record PendingHistory(ZentaoConnection conn, Long sourceBugId) {
+    private record HistoryJob(ZentaoConnection conn, Long sourceBugId) {
     }
 
     /** 从多个候选字段里取第一个能解析的时间 */

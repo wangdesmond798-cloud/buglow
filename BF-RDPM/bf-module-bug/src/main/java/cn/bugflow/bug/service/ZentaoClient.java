@@ -104,6 +104,18 @@ public class ZentaoClient {
         return new FileBytes(bytes == null ? new byte[0] : bytes);
     }
 
+    /** 老版 session 通道下载附件（历史记录中的 file-read-{id}.png 图片兜底） */
+    public FileBytes downloadFileLegacy(ZentaoConnection conn, String fileId) {
+        checkConfig(conn);
+        String sid = sessionQuery(conn);
+        String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
+        byte[] bytes = client(conn).get()
+                .uri(URI.create(base + "/file-read-" + fileId + ".png?" + sid))
+                .retrieve()
+                .body(byte[].class);
+        return new FileBytes(bytes == null ? new byte[0] : bytes);
+    }
+
     /** 禅道文件下载结果 */
     public record FileBytes(byte[] bytes) {
         public boolean isEmpty() {
@@ -194,16 +206,28 @@ public class ZentaoClient {
     public Map<String, Object> fetchBugViewJson(ZentaoConnection conn, Long bugId) {
         checkConfig(conn);
         if (bugId == null) return null;
+        String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
         try {
             String sid = sessionQuery(conn);
-            String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
             Map<String, Object> resp = unwrapData(getJson(client(conn), base + "/bug-view-" + bugId + ".json?" + sid));
-            if (resp == null || !"success".equalsIgnoreCase(String.valueOf(resp.get("status")))) {
-                resp = unwrapData(getJson(client(conn), base + "/index.php?m=bug&f=view&id=" + bugId + "&t=json&" + sid));
+            if (resp != null && "success".equalsIgnoreCase(String.valueOf(resp.get("status")))) {
+                return resp;
             }
-            return resp;
+            resp = unwrapData(getJson(client(conn), base + "/index.php?m=bug&f=view&id=" + bugId + "&t=json&" + sid));
+            if (resp != null) {
+                return resp;
+            }
         } catch (Exception e) {
             log.warn("禅道 session JSON 获取缺陷历史失败 bugId={}: {}", bugId, e.getMessage());
+        }
+        // 新版禅道 REST 详情兜底（部分版本 detail 返回 actions）
+        try {
+            return client(conn).get()
+                    .uri(uri -> uri.path("/api.php/v1/bugs/{bugId}").build(bugId))
+                    .header("Token", token(conn))
+                    .retrieve().body(Map.class);
+        } catch (Exception e) {
+            log.warn("禅道 REST 详情获取缺陷历史失败 bugId={}: {}", bugId, e.getMessage());
             return null;
         }
     }
