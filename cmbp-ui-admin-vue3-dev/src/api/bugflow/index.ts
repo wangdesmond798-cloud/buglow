@@ -43,7 +43,7 @@ export function ignoreBug(id: number): Promise<R<void>> {
   return (USE_MOCK ? mock.ignoreBug(id) : http.post(`/bugs/${id}/ignore`)) as Promise<R<void>>
 }
 
-export function runSync(): Promise<R<{ fetched: number; inserted: number; updated: number; skipped: number; skippedProjects?: number; storyInserted?: number; storyUpdated?: number; error?: string }>> {
+export function runSync(): Promise<R<{ fetched: number; inserted: number; updated: number; skipped: number; skippedProjects?: number; storyInserted?: number; storyUpdated?: number; sharedImages?: number; sharedImagesTotal?: number; error?: string }>> {
   return USE_MOCK ? mock.runSync() : http.post('/sync/run')
 }
 

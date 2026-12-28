@@ -105,7 +105,9 @@ async function sync() {
       const storyPart = (res.data.storyInserted || res.data.storyUpdated)
         ? `（缺陷 ${res.data.inserted - (res.data.storyInserted || 0)} / 需求 ${res.data.storyInserted || 0}）`
         : ''
-      ElMessage.success(`同步完成：新增 ${res.data.inserted}${storyPart}，更新 ${res.data.updated}`)
+      const sharedPart = res.data.sharedImagesTotal !== undefined
+        ? `，共享截图 +${res.data.sharedImages ?? 0} / 共 ${res.data.sharedImagesTotal} 张` : ''
+      ElMessage.success(`同步完成：新增 ${res.data.inserted}${storyPart}，更新 ${res.data.updated}${sharedPart}`)
       await load()
     }
   } finally {

@@ -57,6 +57,16 @@ public class SharedImageService {
         }
     }
 
+    /** 共享库当前截图总数 */
+    public int count() {
+        try {
+            return Math.toIntExact(imageMapper.selectCount(null));
+        } catch (Exception e) {
+            log.warn("统计共享截图数量失败: {}", e.getMessage());
+            return 0;
+        }
+    }
+
     /** 从共享库读取图片二进制；不存在返回 null */
     public byte[] load(String fileName) {
         try {

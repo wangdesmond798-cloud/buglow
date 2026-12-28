@@ -1084,7 +1084,9 @@ async function sync() {
     const res = await runSync()
     const d = res.data
     const skipTip = d?.skippedProjects ? `，跳过 ${d.skippedProjects} 个未配置项目` : ''
-    const countTip = `新增 ${d?.inserted ?? 0}，更新 ${d?.updated ?? 0}${skipTip}`
+    const sharedTip = d?.sharedImagesTotal !== undefined
+      ? `，共享截图 +${d.sharedImages ?? 0} / 共 ${d.sharedImagesTotal} 张` : ''
+    const countTip = `新增 ${d?.inserted ?? 0}，更新 ${d?.updated ?? 0}${skipTip}${sharedTip}`
     if (d?.error) {
       ElMessage.warning(`部分项目同步失败：${d.error}（${countTip}）`)
     } else {

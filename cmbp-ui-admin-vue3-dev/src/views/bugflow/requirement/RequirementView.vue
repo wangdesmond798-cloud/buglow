@@ -346,7 +346,9 @@ async function sync() {
     if (res.data?.error && !res.data.inserted && !res.data.updated) {
       ElMessage.warning('同步未完成：' + res.data.error)
     } else {
-      ElMessage.success(`同步完成：新增 ${res.data.inserted}（含需求 ${res.data.storyInserted || 0}），更新 ${res.data.updated}`)
+      const sharedPart = res.data.sharedImagesTotal !== undefined
+        ? `，共享截图 +${res.data.sharedImages ?? 0} / 共 ${res.data.sharedImagesTotal} 张` : ''
+      ElMessage.success(`同步完成：新增 ${res.data.inserted}（含需求 ${res.data.storyInserted || 0}），更新 ${res.data.updated}${sharedPart}`)
       await load()
     }
   } finally {

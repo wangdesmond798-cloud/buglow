@@ -13,6 +13,10 @@ public class SyncResult {
     private int storyUpdated;
     /** 跳过（未配置或失败）的项目数 */
     private int skippedProjects;
+    /** 本次同步从执行者本机补入共享库的截图数 */
+    private int sharedImages;
+    /** 共享库当前截图总数 */
+    private int sharedImagesTotal;
     private String error;
 
     /** 累积多个项目的错误，用分号分隔，避免只保留最后一条 */

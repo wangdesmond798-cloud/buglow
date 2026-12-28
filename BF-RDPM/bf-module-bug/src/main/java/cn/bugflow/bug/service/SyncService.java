@@ -138,9 +138,9 @@ public class SyncService {
             // 同步者本机的历史截图一并补入共享库，供其他成员本机按需落地
             try {
                 int shared = sharedImageService.shareLocalDirectory();
-                if (shared > 0) {
-                    log.info("同步完成，本机已有截图补入共享库 {} 张", shared);
-                }
+                result.setSharedImages(shared);
+                result.setSharedImagesTotal(sharedImageService.count());
+                log.info("同步完成，本机已有截图补入共享库 {} 张，共享库共 {} 张", shared, result.getSharedImagesTotal());
             } catch (Exception e) {
                 log.warn("本机已有截图补入共享库失败: {}", e.getMessage());
             }
@@ -392,6 +392,12 @@ public class SyncService {
         if (module == null) return List.of();
         ZentaoConnection conn = connectionFor(module);
         if (conn == null || !conn.configured()) return List.of();
+        // 补拉历史时顺带把本机已有截图补入共享库，便于其他成员直接查看
+        try {
+            sharedImageService.shareLocalDirectory();
+        } catch (Exception e) {
+            log.warn("从禅道刷新时补入本机截图失败: {}", e.getMessage());
+        }
         bugHistoryService.sync(conn, bug.getSourceBugId());
         return bugHistoryService.listByBug(bug.getSourceBugId());
     }
