@@ -18,7 +18,8 @@ import java.util.Set;
 @Component
 @RequiredArgsConstructor
 public class FixTaskTimeoutJobHandler implements JobHandler {
-    private static final Set<String> ACTIVE = Set.of("CREATED", "ASSIGNED", "FIXING", "REVIEWING");
+    /** 仅真正占用本地工作副本的状态算进行中；LOCAL_FIXED / REVIEWING 为已完成待复核，不参与超时退回 */
+    private static final Set<String> ACTIVE = Set.of("CREATED", "ASSIGNED", "FIXING");
 
     private final FixTaskMapper taskMapper;
     private final BugMapper bugMapper;

@@ -177,12 +177,21 @@ public class BatchFixService {
                 .eq(FixBatchItem::getBatchId, batchId)
                 .orderByAsc(FixBatchItem::getId));
         for (FixBatchItem item : items) {
+            if (isCancelled(batchId)) {
+                markCancelled(item);
+                continue;
+            }
             FixBatch batch = batchMapper.selectById(batchId);
             if (batch == null || "CANCELLED".equals(batch.getStatus()) || cancelled.contains(batchId)) {
                 markCancelled(item);
                 continue;
             }
             if (!"PENDING".equals(item.getStatus())) {
+                continue;
+            }
+            // 写 RUNNING 前再确认一次取消标记，避免取消与启动之间的竞态创建新的 FIXING 任务
+            if (isCancelled(batchId)) {
+                markCancelled(item);
                 continue;
             }
 
@@ -195,8 +204,18 @@ public class BatchFixService {
             batchMapper.updateById(batch);
             log.info("批量修复开始 batchId={} bugId={}", batchId, item.getBugId());
 
+            AutoFixResult result = null;
             try {
-                AutoFixResult result = autoFixService.autoFix(item.getBugId(), acceptance, userId);
+                // 开始执行前最后一次检查取消；取消发生时绝不创建新的修复任务
+                if (isCancelled(batchId)) {
+                    item.setStatus("CANCELLED");
+                    item.setMessage("批次已取消");
+                    item.setFinishedAt(LocalDateTime.now());
+                    itemMapper.updateById(item);
+                    refreshCounters(batchId);
+                    continue;
+                }
+                result = autoFixService.autoFix(item.getBugId(), acceptance, userId);
                 if (result != null) {
                     item.setTaskId(result.getTask() == null ? null : result.getTask().getId());
                     item.setChatId(result.getChatId());
@@ -213,6 +232,12 @@ public class BatchFixService {
                 item.setStatus("FAILED");
                 item.setMessage(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 log.warn("批量修复单项失败 batchId={} bugId={} reason={}", batchId, item.getBugId(), item.getMessage());
+            } finally {
+                // 取消可能发生在「本项标记 RUNNING → autoFix 建任务」的窗口内，cancel() 当时查不到任务；
+                // 此处执行结束后二次释放，确保不会留下僵尸 FIXING 阻塞后续批次。
+                if (isCancelled(batchId) && item.getBugId() != null) {
+                    taskService.releaseInProgress(List.of(item.getBugId()), userId);
+                }
             }
             item.setFinishedAt(LocalDateTime.now());
             itemMapper.updateById(item);
@@ -255,7 +280,7 @@ public class BatchFixService {
         refreshCounters(batchId);
         FixBatch batch = batchMapper.selectById(batchId);
         if (batch == null) return;
-        boolean wasCancelled = cancelled.contains(batchId);
+        boolean wasCancelled = isCancelled(batchId);
         if (!"CANCELLED".equals(batch.getStatus())) {
             batch.setStatus(wasCancelled ? "CANCELLED" : "COMPLETED");
         }
@@ -263,6 +288,13 @@ public class BatchFixService {
         batch.setCurrentBugTitle(null);
         batch.setFinishedAt(LocalDateTime.now());
         batchMapper.updateById(batch);
+        // 批次最终兜底：已取消时把该批次涉及的全部缺陷的 ACTIVE 任务一次性释放
+        if (wasCancelled) {
+            List<Long> allBugIds = itemMapper.selectList(Wrappers.<FixBatchItem>lambdaQuery()
+                    .eq(FixBatchItem::getBatchId, batchId))
+                    .stream().map(FixBatchItem::getBugId).filter(Objects::nonNull).distinct().toList();
+            taskService.releaseInProgress(allBugIds, batch.getUserId());
+        }
         cancelled.remove(batchId);
         log.info("批量修复批次结束 batchId={} status={} 成功={} 失败={} 跳过={}",
                 batchId, batch.getStatus(), batch.getSucceeded(), batch.getFailed(), batch.getSkipped());
@@ -298,22 +330,31 @@ public class BatchFixService {
         // 避免后台线程异常中断或后端重启后留下僵尸 FIXING，导致后续批次全部被跳过。
         List<FixBatchItem> items = itemMapper.selectList(Wrappers.<FixBatchItem>lambdaQuery()
                 .eq(FixBatchItem::getBatchId, batchId));
-        List<Long> runningBugIds = new ArrayList<>();
         for (FixBatchItem item : items) {
             if ("PENDING".equals(item.getStatus())) {
                 markCancelled(item);
             } else if ("RUNNING".equals(item.getStatus())) {
-                runningBugIds.add(item.getBugId());
                 item.setStatus("CANCELLED");
                 item.setMessage("批次已取消");
                 item.setFinishedAt(LocalDateTime.now());
                 itemMapper.updateById(item);
             }
         }
-        int released = taskService.releaseInProgress(
-                runningBugIds.stream().filter(Objects::nonNull).collect(Collectors.toList()), batch.getUserId());
+        // 释放范围扩大到批次内全部缺陷：即便任务在取消瞬间尚未创建或归属状态异常，也能一并清理
+        List<Long> affectedBugIds = items.stream().map(FixBatchItem::getBugId)
+                .filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        int released = taskService.releaseInProgress(affectedBugIds, batch.getUserId());
         refreshCounters(batchId);
         log.info("批量修复收到取消请求 batchId={} 释放进行中任务={}", batchId, released);
+    }
+
+    /** 批次是否已取消（内存标记 + 数据库状态双保险） */
+    private boolean isCancelled(Long batchId) {
+        if (cancelled.contains(batchId)) {
+            return true;
+        }
+        FixBatch batch = batchMapper.selectById(batchId);
+        return batch != null && "CANCELLED".equals(batch.getStatus());
     }
 
     /** 批次详情 */

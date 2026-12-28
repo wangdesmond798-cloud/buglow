@@ -61,7 +61,7 @@ public class TaskService {
             task.setStatus("PENDING");
             taskMapper.updateById(task);
             Bug bug = bugMapper.selectById(task.getBugId());
-            if (bug != null && "FIXING".equals(bug.getFixStatus())) {
+            if (bug != null && Set.of("CREATED", "ASSIGNED", "FIXING", "REVIEWING").contains(bug.getFixStatus())) {
                 bug.setFixStatus("PENDING");
                 bugMapper.updateById(bug);
             }

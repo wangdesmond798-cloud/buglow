@@ -251,13 +251,29 @@ public class CodexDispatchService {
             if (!"PENDING".equals(item.getStatus())) {
                 continue;
             }
+            if (isCancelled(planId)) {
+                item.setStatus("CANCELLED");
+                item.setMessage("派单计划已取消");
+                item.setFinishedAt(LocalDateTime.now());
+                itemMapper.updateById(item);
+                continue;
+            }
             item.setStatus("RUNNING");
             item.setMessage("第 " + item.getBatchNo() + " 批 · 正在由 Cursor 修改本地工作副本");
             itemMapper.updateById(item);
             log.info("Codex 派单执行 planId={} batch={} bugId={} module={}",
                     planId, item.getBatchNo(), item.getBugId(), item.getModuleName());
+            AutoFixResult result = null;
             try {
-                AutoFixResult result = autoFixService.autoFix(item.getBugId(), acceptanceList, userId);
+                if (isCancelled(planId)) {
+                    item.setStatus("CANCELLED");
+                    item.setMessage("派单计划已取消");
+                    item.setFinishedAt(LocalDateTime.now());
+                    itemMapper.updateById(item);
+                    refreshCounters(planId);
+                    continue;
+                }
+                result = autoFixService.autoFix(item.getBugId(), acceptanceList, userId);
                 if (result != null) {
                     item.setTaskId(result.getTask() == null ? null : result.getTask().getId());
                     item.setChatId(result.getChatId());
@@ -274,6 +290,10 @@ public class CodexDispatchService {
                 item.setStatus("FAILED");
                 item.setMessage(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 log.warn("Codex 派单单项失败 planId={} bugId={} reason={}", planId, item.getBugId(), item.getMessage());
+            } finally {
+                if (isCancelled(planId) && item.getBugId() != null) {
+                    taskService.releaseInProgress(List.of(item.getBugId()), userId);
+                }
             }
             item.setFinishedAt(LocalDateTime.now());
             itemMapper.updateById(item);
@@ -317,11 +337,18 @@ public class CodexDispatchService {
         if (plan == null) {
             return;
         }
+        boolean wasCancelled = isCancelled(planId);
         if (!"CANCELLED".equals(plan.getStatus())) {
-            plan.setStatus("COMPLETED");
+            plan.setStatus(wasCancelled ? "CANCELLED" : "COMPLETED");
         }
         plan.setFinishedAt(LocalDateTime.now());
         planMapper.updateById(plan);
+        if (wasCancelled) {
+            List<Long> allBugIds = itemMapper.selectList(Wrappers.<CodexDispatchItem>lambdaQuery()
+                    .eq(CodexDispatchItem::getPlanId, planId))
+                    .stream().map(CodexDispatchItem::getBugId).filter(Objects::nonNull).distinct().toList();
+            taskService.releaseInProgress(allBugIds, plan.getUserId());
+        }
         cancelled.remove(planId);
         log.info("Codex 派单计划结束 planId={} status={} 成功={} 失败={} 跳过={}",
                 planId, plan.getStatus(), plan.getSucceeded(), plan.getFailed(), plan.getSkipped());
@@ -348,25 +375,28 @@ public class CodexDispatchService {
         planMapper.updateById(plan);
         List<CodexDispatchItem> items = itemMapper.selectList(Wrappers.<CodexDispatchItem>lambdaQuery()
                 .eq(CodexDispatchItem::getPlanId, planId));
-        List<Long> runningBugIds = new ArrayList<>();
         for (CodexDispatchItem item : items) {
-            if ("PENDING".equals(item.getStatus())) {
-                item.setStatus("CANCELLED");
-                item.setMessage("派单计划已取消");
-                item.setFinishedAt(LocalDateTime.now());
-                itemMapper.updateById(item);
-            } else if ("RUNNING".equals(item.getStatus())) {
-                runningBugIds.add(item.getBugId());
+            if ("PENDING".equals(item.getStatus()) || "RUNNING".equals(item.getStatus())) {
                 item.setStatus("CANCELLED");
                 item.setMessage("派单计划已取消");
                 item.setFinishedAt(LocalDateTime.now());
                 itemMapper.updateById(item);
             }
         }
-        int released = taskService.releaseInProgress(
-                runningBugIds.stream().filter(Objects::nonNull).collect(Collectors.toList()), plan.getUserId());
+        List<Long> affectedBugIds = items.stream().map(CodexDispatchItem::getBugId)
+                .filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        int released = taskService.releaseInProgress(affectedBugIds, plan.getUserId());
         refreshCounters(planId);
         log.info("Codex 派单收到取消请求 planId={} 释放进行中任务={}", planId, released);
+    }
+
+    /** 派单计划是否已取消（内存标记 + 数据库状态双保险） */
+    private boolean isCancelled(Long planId) {
+        if (cancelled.contains(planId)) {
+            return true;
+        }
+        CodexDispatchPlan plan = planMapper.selectById(planId);
+        return plan != null && "CANCELLED".equals(plan.getStatus());
     }
 
     public CodexDispatchResult detail(Long planId) {
