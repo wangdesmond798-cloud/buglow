@@ -12,6 +12,8 @@ import java.time.LocalDateTime;
 public class FixTask {
     @TableId(type = IdType.AUTO)
     private Long id;
+    /** 发起人账号ID（本地后端执行归属，隔离不同成员的任务） */
+    private Long userId;
     /** 本地缺陷主键（fix_task.bug_id） */
     private Long bugId;
     /** 禅道 bugId，仅展示用，不落库 */

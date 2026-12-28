@@ -1,4 +1,4 @@
-import type { AutoFixResult, BatchFixResult, BugItem, BugStats, ChatResponse, CodexDispatchPlan, CodexDispatchRequest, CodexDispatchResult, FixBatch, FixChatMessage, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
+import type { AiProvider, AiProviderTestResult, AutoFixResult, BatchFixResult, BugHistory, BugItem, BugStats, ChatResponse, CodexDispatchPlan, CodexDispatchRequest, CodexDispatchResult, FixBatch, FixChatMessage, FixResult, FixTask, LocalWorkspaceVO, ModuleAiConfig, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
 import http from '../http'
 import { pageUsers } from '../system'
 import * as mock from './mock'
@@ -27,6 +27,16 @@ export function getBug(id: number): Promise<R<BugItem>> {
 
 export function getBugTasks(id: number): Promise<R<FixTask[]>> {
   return USE_MOCK ? mock.getBugTasks(id) : http.get(`/bugs/${id}/tasks`)
+}
+
+/** 缺陷禅道操作历史（本地缓存） */
+export function getBugHistory(id: number): Promise<R<BugHistory[]>> {
+  return USE_MOCK ? Promise.resolve({ code: 0, message: 'ok', data: [] }) : http.get(`/bugs/${id}/history`)
+}
+
+/** 立即从禅道补拉缺陷操作历史并返回最新记录 */
+export function syncBugHistory(id: number): Promise<R<BugHistory[]>> {
+  return USE_MOCK ? Promise.resolve({ code: 0, message: 'ok', data: [] }) : http.post(`/bugs/${id}/history/sync`)
 }
 
 export function ignoreBug(id: number): Promise<R<void>> {
@@ -273,6 +283,10 @@ export function resolveBug(id: number): Promise<R<void>> {
   return (USE_MOCK ? mock.resolveBug(id) : http.post(`/bugs/${id}/resolve`)) as Promise<R<void>>
 }
 
+export function markLocalAiResolved(id: number): Promise<R<void>> {
+  return (USE_MOCK ? mock.markLocalAiResolved(id) : http.post(`/bugs/${id}/local-ai-resolved`)) as Promise<R<void>>
+}
+
 export function getTasks(params: Record<string, unknown> = {}): Promise<R<FixTask[]>> {
   return USE_MOCK ? mock.getTasks(params) : http.get('/tasks', { params })
 }
@@ -335,4 +349,39 @@ export function saveProjectMembers(id: number, userIds: number[]): Promise<R<Pro
 export function listCandidateUsers(): Promise<R<SysUser[]>> {
   if (USE_MOCK) return mock.listCandidateUsers()
   return pageUsers({ pageNum: 1, pageSize: 200 }).then(res => ({ ...res, data: res.data.records || [] }))
+}
+
+/** 当前本机后端实际使用的工作副本路径（只读，来自本机配置，不写共享数据库） */
+export function getLocalWorkspace(moduleId?: number): Promise<R<LocalWorkspaceVO>> {
+  if (USE_MOCK) return Promise.resolve({ code: 0, message: 'ok', data: { localPath: '', source: 'project' } })
+  return http.get('/agent/local-workspace', { params: moduleId ? { moduleId } : undefined })
+}
+
+/** AI Provider 控制台：读取全部 Provider（含本机环境变量合并后的生效配置） */
+export function getAiProviders(): Promise<R<AiProvider[]>> {
+  if (USE_MOCK) return Promise.resolve({ code: 0, message: 'ok', data: [] })
+  return http.get('/ai-providers')
+}
+
+/** 保存 Provider 启停与配置 JSON，保存后即刻生效，无需重启后端 */
+export function saveAiProvider(id: number, req: { enabled?: boolean; configJson?: string }): Promise<R<AiProvider>> {
+  if (USE_MOCK) return Promise.resolve({ code: 0, message: 'ok', data: { id, code: '', name: '', type: '', enabled: 0 } })
+  return http.put(`/ai-providers/${id}`, req)
+}
+
+/** 自检 Provider 本机依赖（bridge 脚本 / 命令是否可用） */
+export function testAiProvider(id: number): Promise<R<AiProviderTestResult>> {
+  if (USE_MOCK) return Promise.resolve({ code: 0, message: 'ok', data: { ok: true } })
+  return http.post(`/ai-providers/${id}/test`)
+}
+
+/** 项目级 AI 配置：Agent 说明书与默认 Provider */
+export function getModuleAiConfig(id: number): Promise<R<ModuleAiConfig>> {
+  if (USE_MOCK) return Promise.resolve({ code: 0, message: 'ok', data: { moduleId: id } })
+  return http.get(`/modules/${id}/ai-config`)
+}
+
+export function saveModuleAiConfig(id: number, req: { agentInstructions?: string; defaultProvider?: string }): Promise<R<ProjectModule>> {
+  if (USE_MOCK) return Promise.resolve({ code: 0, message: 'ok', data: { id, code: '', name: '', enabled: 1, ...req } })
+  return http.put(`/modules/${id}/ai-config`, req)
 }

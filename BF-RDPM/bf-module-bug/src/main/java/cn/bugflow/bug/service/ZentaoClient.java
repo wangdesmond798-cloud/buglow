@@ -2,11 +2,18 @@ package cn.bugflow.bug.service;
 
 import cn.bugflow.bug.dto.ZentaoConnection;
 import cn.bugflow.framework.common.BizException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,6 +25,7 @@ import java.util.concurrent.ConcurrentMap;
  * GET /api.php/v1/products/{id}/stories 拉取需求。
  * 支持每个项目使用自己的地址/账号/密码；未配置的项目回退到全局环境变量。
  */
+@Slf4j
 @Component
 public class ZentaoClient {
 
@@ -29,6 +37,8 @@ public class ZentaoClient {
     private String password;
 
     private final ConcurrentMap<String, TokenEntry> tokenCache = new ConcurrentHashMap<>();
+    /** 老版 session JSON 通道缓存（获取操作历史/评论用），按 baseUrl+账号隔离 */
+    private final ConcurrentMap<String, SessionEntry> sessionCache = new ConcurrentHashMap<>();
     /** RestClient 内置连接池，按 baseUrl 复用，避免每次新建导致连接反复握手 */
     private final ConcurrentMap<String, RestClient> clientCache = new ConcurrentHashMap<>();
 
@@ -45,8 +55,12 @@ public class ZentaoClient {
 
     private RestClient client(ZentaoConnection conn) {
         String base = conn.getBaseUrl().trim();
-        return clientCache.computeIfAbsent(base,
-                k -> RestClient.builder().baseUrl(k).build());
+        return clientCache.computeIfAbsent(base, k -> {
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(15000);
+            factory.setReadTimeout(30000);
+            return RestClient.builder().baseUrl(k).requestFactory(factory).build();
+        });
     }
 
     @SuppressWarnings("unchecked")
@@ -165,12 +179,92 @@ public class ZentaoClient {
         return (List<Map<String, Object>>) list;
     }
 
+    /**
+     * 通过禅道 session JSON 通道获取缺陷完整页面数据（含 actions 操作历史与评论）。
+     * REST API v1 的 bug 列表与详情均不返回 actions，故此处走禅道官方的 session 调用方式。
+     * 任何异常都降级返回 null，不影响 REST 主同步流程。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> fetchBugViewJson(ZentaoConnection conn, Long bugId) {
+        checkConfig(conn);
+        if (bugId == null) return null;
+        try {
+            String sid = sessionQuery(conn);
+            String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
+            Map<String, Object> resp = getJson(client(conn), base + "/bug-view-" + bugId + ".json?" + sid);
+            if (resp == null || !"success".equalsIgnoreCase(String.valueOf(resp.get("status")))) {
+                resp = getJson(client(conn), base + "/index.php?m=bug&f=view&id=" + bugId + "&t=json&" + sid);
+            }
+            return resp;
+        } catch (Exception e) {
+            log.warn("禅道 session JSON 获取缺陷历史失败 bugId={}: {}", bugId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 获取/复用禅道 session（POST 登录，失败降级 GET），返回可直接拼到 URL 的 sid 查询串 */
+    private String sessionQuery(ZentaoConnection conn) {
+        String key = conn.getBaseUrl().trim() + "|" + (conn.getAccount() == null ? "" : conn.getAccount());
+        SessionEntry cached = sessionCache.get(key);
+        if (cached != null && System.currentTimeMillis() < cached.expireAt) {
+            return cached.sidQuery;
+        }
+        sessionCache.remove(key);
+        String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
+        RestClient client = client(conn);
+        Map<String, Object> resp = getJson(client, base + "/api-getsessionid.json");
+        Map<String, Object> data = resp == null || !(resp.get("data") instanceof Map<?, ?> d)
+                ? null : (Map<String, Object>) d;
+        if (data == null || data.get("sessionID") == null) {
+            throw new BizException("禅道 sessionID 获取失败，请检查问题记录地址是否正确");
+        }
+        String sessionName = String.valueOf(data.getOrDefault("sessionName", "zentaosid"));
+        String sessionID = String.valueOf(data.get("sessionID"));
+        String sidQuery = sessionName + "=" + URLEncoder.encode(sessionID, StandardCharsets.UTF_8);
+
+        String user = conn.getAccount() == null ? "" : conn.getAccount();
+        String pwd = conn.getPassword() == null ? "" : conn.getPassword();
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("account", user);
+        form.add("password", pwd);
+        Map<String, Object> login = client.post()
+                .uri(URI.create(base + "/user-login.json?" + sidQuery))
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .retrieve().body(Map.class);
+        if (login == null || !"success".equalsIgnoreCase(String.valueOf(login.get("status")))) {
+            String acc = URLEncoder.encode(user, StandardCharsets.UTF_8);
+            String encodedPwd = URLEncoder.encode(pwd, StandardCharsets.UTF_8);
+            login = getJson(client, base + "/user-login.json?" + sidQuery + "&account=" + acc + "&password=" + encodedPwd);
+        }
+        if (login == null || !"success".equalsIgnoreCase(String.valueOf(login.get("status")))) {
+            throw new BizException("禅道 session 登录失败，请检查账号密码或 API 权限");
+        }
+        sessionCache.put(key, new SessionEntry(sidQuery, System.currentTimeMillis() + 20 * 60 * 1000L));
+        return sidQuery;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> getJson(RestClient client, String url) {
+        return client.get().uri(URI.create(url)).retrieve().body(Map.class);
+    }
+
     private static class TokenEntry {
         private final String token;
         private final long expireAt;
 
         TokenEntry(String token, long expireAt) {
             this.token = token;
+            this.expireAt = expireAt;
+        }
+    }
+
+    private static class SessionEntry {
+        private final String sidQuery;
+        private final long expireAt;
+
+        SessionEntry(String sidQuery, long expireAt) {
+            this.sidQuery = sidQuery;
             this.expireAt = expireAt;
         }
     }

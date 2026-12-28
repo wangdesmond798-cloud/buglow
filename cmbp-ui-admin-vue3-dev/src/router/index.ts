@@ -13,6 +13,7 @@ import DeptView from '../views/system/DeptView.vue'
 import ThemeView from '../views/system/ThemeView.vue'
 import NotifyView from '../views/system/NotifyView.vue'
 import JobView from '../views/system/JobView.vue'
+import AiProviderView from '../views/system/AiProviderView.vue'
 import { getToken } from '../store/user'
 
 const router = createRouter({
@@ -42,7 +43,8 @@ const router = createRouter({
         { path: 'system/list-design', redirect: { path: '/system/theme', query: { tab: 'list' } } },
         { path: 'system/org-theme', redirect: '/system/theme' },
         { path: 'system/notify', component: NotifyView, name: 'system-notify', meta: { title: '消息提醒' } },
-        { path: 'system/job', component: JobView, name: 'system-job', meta: { title: '定时任务' } }
+        { path: 'system/job', component: JobView, name: 'system-job', meta: { title: '定时任务' } },
+        { path: 'system/ai-provider', component: AiProviderView, name: 'system-ai-provider', meta: { title: 'AI Provider' } }
       ]
     }
   ]

@@ -28,6 +28,10 @@ export interface ProjectModule {
   defaultBranch?: string
   /** 本机 Git 工作副本绝对路径 */
   localPath?: string
+  /** 项目 Agent 说明书：AI 执行时读取并遵守 */
+  agentInstructions?: string
+  /** 项目默认 AI Provider 编码 */
+  defaultProvider?: string
 }
 
 export interface ProjectCredential {
@@ -39,6 +43,40 @@ export interface ProjectCredential {
   repo?: string
   defaultBranch?: string
   localPath?: string
+  agentInstructions?: string
+  defaultProvider?: string
+}
+
+/** AI Provider 控制台配置项 */
+export interface AiProvider {
+  id: number
+  code: string
+  name: string
+  type: string
+  enabled: number
+  /** 界面保存的配置 JSON */
+  configJson?: string
+  /** 合并本机环境变量后的实际生效配置 */
+  effectiveConfigJson?: string
+  /** env=本机环境变量覆盖；db=直接使用界面配置 */
+  effectiveSource?: string
+  sort?: number
+}
+
+export interface AiProviderTestResult {
+  ok: boolean
+  message?: string
+  code?: string
+  enabled?: boolean
+  pythonPath?: string
+  bridgeScript?: string
+}
+
+/** 项目级 AI 配置（Agent 说明书 + 默认 Provider） */
+export interface ModuleAiConfig {
+  moduleId: number
+  agentInstructions?: string
+  defaultProvider?: string
 }
 
 /** 本地代码仓库连接测试结果 */
@@ -48,6 +86,14 @@ export interface RepoTestResult {
   branch?: string
   remote?: string
   message?: string
+}
+
+/** 当前本机后端实际使用的工作副本路径（只读，来自本机配置，不写共享数据库） */
+export interface LocalWorkspaceVO {
+  localPath?: string | null
+  source?: 'env' | 'project'
+  machineName?: string | null
+  personal?: boolean
 }
 
 export interface ProjectMemberVO {
@@ -92,6 +138,24 @@ export interface BugItem {
   assignee?: string
   changedDate?: string
   sourceBugId?: number
+}
+
+/** 禅道缺陷操作历史（操作日志、备注、字段变更） */
+export interface BugHistory {
+  id: number
+  sourceBugId: number
+  actionId: number
+  actor?: string
+  action?: string
+  actionName?: string
+  actionDate?: string
+  /** 备注/评论富文本 */
+  comment?: string
+  /** 禅道生成的中文历史描述（含加粗等 HTML） */
+  descHtml?: string
+  /** 字段变更明细 JSON 字符串 */
+  historyJson?: string
+  createdAt?: string
 }
 
 /** 项目需求：禅道 story 同步或手工维护 */
@@ -180,6 +244,8 @@ export interface FixBatch {
   failed: number
   skipped: number
   currentBugId?: number | null
+  /** 当前正在处理的禅道缺陷编号，与缺陷列表「编号」列一致 */
+  currentSourceBugId?: number | null
   currentBugTitle?: string | null
   acceptance?: string
   createdAt?: string
@@ -191,6 +257,8 @@ export interface FixBatchItem {
   id: number
   batchId: number
   bugId: number
+  /** 禅道缺陷编号，与缺陷列表「编号」列一致 */
+  sourceBugId?: number | null
   bugTitle: string
   /** PENDING / RUNNING / SUCCESS / FAILED / SKIPPED / CANCELLED */
   status: string
@@ -253,6 +321,8 @@ export interface CodexDispatchItem {
   moduleName?: string
   titleGroup?: string | null
   bugId: number
+  /** 禅道缺陷编号，与缺陷列表「编号」列一致 */
+  sourceBugId?: number | null
   bugTitle?: string
   reason?: string
   status: string

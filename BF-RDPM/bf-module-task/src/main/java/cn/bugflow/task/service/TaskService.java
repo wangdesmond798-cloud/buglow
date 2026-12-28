@@ -2,6 +2,7 @@ package cn.bugflow.task.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import cn.bugflow.framework.audit.AuditService;
+import cn.bugflow.framework.auth.UserContext;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.ReviewRequest;
 import cn.bugflow.task.dto.ReworkRequest;
@@ -33,7 +34,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class TaskService {
 
-    private static final Set<String> ACTIVE = Set.of("CREATED", "ASSIGNED", "FIXING", "REVIEWING");
+    /** 仅真正占用本地工作副本的状态才算「进行中」；LOCAL_FIXED / REVIEWING 为已完成待复核，可发起新一轮修复 */
+    private static final Set<String> ACTIVE = Set.of("CREATED", "ASSIGNED", "FIXING");
 
     private final FixTaskMapper taskMapper;
     private final FixResultMapper resultMapper;
@@ -43,6 +45,29 @@ public class TaskService {
 
     @Value("${ai.cursor.timeout-seconds:600}")
     private long timeoutSeconds;
+
+    /** 批次/计划取消时释放仍占用本地工作副本的任务，避免后续批次误判为「进行中」 */
+    @Transactional
+    public int releaseInProgress(List<Long> bugIds, Long userId) {
+        if (bugIds == null || bugIds.isEmpty()) {
+            return 0;
+        }
+        List<FixTask> tasks = taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
+                .in(FixTask::getBugId, bugIds)
+                .eq(userId != null, FixTask::getUserId, userId)
+                .isNull(userId == null, FixTask::getUserId)
+                .in(FixTask::getStatus, ACTIVE));
+        for (FixTask task : tasks) {
+            task.setStatus("PENDING");
+            taskMapper.updateById(task);
+            Bug bug = bugMapper.selectById(task.getBugId());
+            if (bug != null && "FIXING".equals(bug.getFixStatus())) {
+                bug.setFixStatus("PENDING");
+                bugMapper.updateById(bug);
+            }
+        }
+        return tasks.size();
+    }
 
     @Transactional
     public FixTask create(TaskCreateRequest req) {
@@ -56,8 +81,12 @@ public class TaskService {
         if (bug == null) {
             throw new BizException(404, "缺陷不存在");
         }
+        Long userId = req.getUserId() != null ? req.getUserId()
+                : (UserContext.get() == null ? null : UserContext.get().getId());
         Long active = taskMapper.selectCount(Wrappers.<FixTask>lambdaQuery()
                 .eq(FixTask::getBugId, req.getBugId())
+                .eq(userId != null, FixTask::getUserId, userId)
+                .isNull(userId == null, FixTask::getUserId)
                 .in(FixTask::getStatus, ACTIVE));
         if (active != null && active > 0) {
             throw new BizException(409, "该缺陷已有进行中的任务，请先取消或关闭");
@@ -73,6 +102,7 @@ public class TaskService {
         // 工作分支编号优先用禅道 bugId，与缺陷清单编号一致
         Long branchBugId = bug.getSourceBugId() != null ? bug.getSourceBugId() : bug.getId();
         FixTask task = new FixTask();
+        task.setUserId(userId);
         task.setBugId(req.getBugId());
         task.setSourceBugId(bug.getSourceBugId());
         task.setIdempotencyKey(req.getIdempotencyKey());
@@ -166,26 +196,47 @@ public class TaskService {
         result.setErrorMessage(req.getErrorMessage());
         resultMapper.insert(result);
 
-        // AI 执行成功（代码已修改）即进入待复核；只有明确失败才置 FAILED。
+        // AI 执行成功（代码已在本地工作副本修改）即进入本地已修复；只有明确失败才置 FAILED。
         // 测试是否真正通过由人工复核决定，不因 Cursor 未跑测试而误判为失败。
         boolean succeeded = Boolean.TRUE.equals(req.getExecSucceeded())
                 || Boolean.TRUE.equals(req.getTestPassed());
-        task.setStatus(succeeded ? "REVIEWING" : "FAILED");
+        task.setStatus(succeeded ? "LOCAL_FIXED" : "FAILED");
         taskMapper.updateById(task);
         Bug bug = bugMapper.selectById(task.getBugId());
         if (bug != null) {
-            bug.setFixStatus(succeeded ? "REVIEWING" : "FAILED");
+            bug.setFixStatus(succeeded ? "LOCAL_FIXED" : "FAILED");
             bugMapper.updateById(bug);
         }
         auditService.record("executor", "TASK_RESULT", "FIX_TASK", taskId, req.getTestSummary());
         return result;
     }
 
+    /** 缺陷标记为「本地 AI 已解决」时，同步关闭当前账号处于本地已修复的任务（仅本地，不回写禅道） */
+    @Transactional
+    public void markLocalAiResolvedByBug(Long bugId) {
+        Long userId = UserContext.get() == null ? null : UserContext.get().getId();
+        List<FixTask> tasks = taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
+                .eq(FixTask::getBugId, bugId)
+                .in(FixTask::getStatus, List.of("LOCAL_FIXED", "REVIEWING"))
+                .and(w -> {
+                    if (userId == null) {
+                        w.isNull(FixTask::getUserId);
+                    } else {
+                        w.eq(FixTask::getUserId, userId).or().isNull(FixTask::getUserId);
+                    }
+                }));
+        for (FixTask task : tasks) {
+            task.setStatus("FIXED");
+            taskMapper.updateById(task);
+            auditService.record("user", "TASK_LOCAL_AI_RESOLVED", "FIX_TASK", task.getId(), "本地 AI 已解决");
+        }
+    }
+
     @Transactional
     public FixTask review(Long taskId, ReviewRequest req) {
         FixTask task = requireTask(taskId);
-        if (!"REVIEWING".equals(task.getStatus())) {
-            throw new BizException(409, "只有待复核状态的任务可以复核");
+        if (!Set.of("REVIEWING", "LOCAL_FIXED").contains(task.getStatus())) {
+            throw new BizException(409, "只有本地已修复（待复核）状态的任务可以复核");
         }
         boolean approved = Boolean.TRUE.equals(req.getApproved());
         task.setStatus(approved ? "FIXED" : "PENDING");
@@ -203,11 +254,15 @@ public class TaskService {
     @Transactional
     public FixTask rework(Long taskId, ReworkRequest req) {
         FixTask previous = requireTask(taskId);
-        if (!Set.of("REVIEWING", "FAILED", "PENDING").contains(previous.getStatus())) {
-            throw new BizException(409, "只有待复核、失败或待处理状态的任务可以重新修改");
+        if (!Set.of("REVIEWING", "LOCAL_FIXED", "FAILED", "PENDING").contains(previous.getStatus())) {
+            throw new BizException(409, "只有本地已修复、失败或待处理状态的任务可以重新修改");
         }
+        Long ownerId = previous.getUserId() != null ? previous.getUserId()
+                : (UserContext.get() == null ? null : UserContext.get().getId());
         Long active = taskMapper.selectCount(Wrappers.<FixTask>lambdaQuery()
                 .eq(FixTask::getBugId, previous.getBugId())
+                .eq(ownerId != null, FixTask::getUserId, ownerId)
+                .isNull(ownerId == null, FixTask::getUserId)
                 .in(FixTask::getStatus, ACTIVE)
                 .ne(FixTask::getId, previous.getId()));
         if (active != null && active > 0) {
@@ -235,7 +290,8 @@ public class TaskService {
         acceptance.add("返工任务：上一轮任务 #" + previous.getId());
         acceptance.add("返工原因：" + reason);
 
-        if ("REVIEWING".equals(previous.getStatus()) || "PENDING".equals(previous.getStatus())) {
+        if ("REVIEWING".equals(previous.getStatus()) || "LOCAL_FIXED".equals(previous.getStatus())
+                || "PENDING".equals(previous.getStatus())) {
             previous.setStatus("PENDING");
             taskMapper.updateById(previous);
             Bug bug = bugMapper.selectById(previous.getBugId());
@@ -248,6 +304,7 @@ public class TaskService {
 
         FixTask task = create(new TaskCreateRequest() {{
             setBugId(previous.getBugId());
+            setUserId(ownerId);
             setIdempotencyKey("rework-" + previous.getId() + "-" + System.currentTimeMillis());
             setAcceptance(acceptance);
         }});
@@ -287,6 +344,8 @@ public class TaskService {
                 .le(query.getCreatedDateTo() != null && !query.getCreatedDateTo().isBlank(),
                         FixTask::getCreatedAt, query.getCreatedDateTo() != null && !query.getCreatedDateTo().isBlank()
                                 ? LocalDate.parse(query.getCreatedDateTo()).atTime(LocalTime.MAX) : null)
+                .eq(currentUserId() != null, FixTask::getUserId, currentUserId())
+                .isNull(currentUserId() == null, FixTask::getUserId)
                 .orderByDesc(FixTask::getCreatedAt));
         fillSourceBugId(tasks);
         return tasks;
@@ -298,9 +357,15 @@ public class TaskService {
         return task;
     }
 
+    private Long currentUserId() {
+        return UserContext.get() == null ? null : UserContext.get().getId();
+    }
+
     public List<FixTask> byBug(Long bugId) {
         List<FixTask> tasks = taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
                 .eq(FixTask::getBugId, bugId)
+                .eq(currentUserId() != null, FixTask::getUserId, currentUserId())
+                .isNull(currentUserId() == null, FixTask::getUserId)
                 .orderByDesc(FixTask::getCreatedAt));
         fillSourceBugId(tasks);
         return tasks;
@@ -351,6 +416,10 @@ public class TaskService {
         FixTask task = taskMapper.selectById(id);
         if (task == null) {
             throw new BizException(404, "任务不存在");
+        }
+        Long me = currentUserId();
+        if (task.getUserId() != null && me != null && !task.getUserId().equals(me)) {
+            throw new BizException(404, "任务不存在或不属于当前账号");
         }
         return task;
     }

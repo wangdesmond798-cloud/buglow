@@ -1,6 +1,7 @@
 package cn.bugflow.task.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -16,6 +17,8 @@ import java.time.LocalDateTime;
 public class FixBatch {
     @TableId(type = IdType.AUTO)
     private Long id;
+    /** 发起人账号ID（隔离不同成员的批量任务） */
+    private Long userId;
     /** 批次名称，如「批量修复 2026-12-22 18:05」 */
     private String name;
     /** RUNNING / COMPLETED / CANCELLED */
@@ -30,8 +33,11 @@ public class FixBatch {
     private Integer failed;
     /** 跳过数（已有进行中任务等） */
     private Integer skipped;
-    /** 当前正在处理的缺陷 ID */
+    /** 当前正在处理的缺陷 ID（本地主键） */
     private Long currentBugId;
+    /** 当前正在处理的缺陷编号（禅道 bugId，与缺陷列表一致；查询时回填，不落库） */
+    @TableField(exist = false)
+    private Long currentSourceBugId;
     /** 当前正在处理的缺陷标题 */
     private String currentBugTitle;
     /** 统一验收标准（可选） */

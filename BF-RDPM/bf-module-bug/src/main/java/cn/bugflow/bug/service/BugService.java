@@ -104,7 +104,8 @@ public class BugService {
                         Bug::getFixStatus, q.getFixStatus())
                 .and("UNRESOLVED".equals(q.getFixStatus()), w -> w.isNull(Bug::getFixStatus)
                         .or().in(Bug::getFixStatus,
-                                List.of("PENDING", "ASSIGNED", "FIXING", "FAILED", "IGNORED")))
+                                List.of("PENDING", "ASSIGNED", "FIXING", "FAILED", "IGNORED",
+                                        "LOCAL_FIXED", "AI_RESOLVED")))
                 .eq(q.getSeverity() != null && !q.getSeverity().isBlank(), Bug::getSeverity, q.getSeverity())
                 .eq(q.getSourceStatus() != null && !q.getSourceStatus().isBlank(), Bug::getSourceStatus, q.getSourceStatus())
                 .eq(q.getResolveStatus() != null && !q.getResolveStatus().isBlank(), Bug::getResolveStatus, q.getResolveStatus())
@@ -142,6 +143,17 @@ public class BugService {
         moduleAccess.assertAccess(bug.getModuleId());
         fillModuleName(List.of(bug));
         return bug;
+    }
+
+    /** 标记本地 AI 已解决：仅更新本地状态，绝不回写禅道 */
+    public void markLocalAiResolved(Long id) {
+        Bug bug = bugMapper.selectById(id);
+        if (bug == null) {
+            throw new BizException(404, "缺陷不存在");
+        }
+        moduleAccess.assertAccess(bug.getModuleId());
+        bug.setFixStatus("AI_RESOLVED");
+        bugMapper.updateById(bug);
     }
 
     public void markIgnored(Long id) {

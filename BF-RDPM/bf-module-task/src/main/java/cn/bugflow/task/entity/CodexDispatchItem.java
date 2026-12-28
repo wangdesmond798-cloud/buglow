@@ -1,6 +1,7 @@
 package cn.bugflow.task.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -21,6 +22,9 @@ public class CodexDispatchItem {
     /** 从缺陷标题【】解析出的业务模块路径（按标题分批时有值） */
     private String titleGroup;
     private Long bugId;
+    /** 禅道缺陷编号，与缺陷列表「编号」列一致；查询时关联 bug 表回填，不落库 */
+    @TableField(exist = false)
+    private Long sourceBugId;
     private String bugTitle;
     /** Codex 对本批的分配理由 */
     private String reason;

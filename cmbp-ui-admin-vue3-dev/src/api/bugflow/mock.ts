@@ -129,6 +129,12 @@ export function resolveBug(id: number) {
   return Promise.resolve(ok(null))
 }
 
+export function markLocalAiResolved(id: number) {
+  const bug = bugs.find(b => b.id === id)
+  if (bug) bug.fixStatus = 'AI_RESOLVED'
+  return Promise.resolve(ok(null))
+}
+
 export function runSync() {
   return Promise.resolve(ok({ fetched: 0, inserted: 0, updated: 0, skipped: 0, storyInserted: 0, storyUpdated: 0, error: 'Mock 模式：未连接禅道' }))
 }

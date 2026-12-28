@@ -23,10 +23,10 @@ export const LIST_COLUMNS: Record<ListKey, ColumnMeta[]> = {
     { key: 'moduleName', label: '项目模块', width: 130 },
     { key: 'severity', label: '严重程度', width: 110 },
     { key: 'sourceStatus', label: '禅道状态', width: 110 },
-    { key: 'fixStatus', label: '解决/确认', width: 150 },
+    { key: 'fixStatus', label: '解决/确认', width: 220 },
     { key: 'assignee', label: '责任人', width: 110 },
     { key: 'changedDate', label: '更新时间', width: 160 },
-    { key: 'actions', label: '操作', width: 280, fixed: true, locked: true }
+    { key: 'actions', label: '操作', width: 340, fixed: true, locked: true }
   ],
   requirements: [
     { key: 'id', label: '编号', width: 90 },
@@ -59,7 +59,7 @@ export const GLOBAL_COLUMNS: ColumnMeta[] = [
   { key: 'moduleName', label: '项目模块', width: 130 },
   { key: 'severity', label: '严重程度', width: 110 },
   { key: 'sourceStatus', label: '禅道状态', width: 110 },
-  { key: 'fixStatus', label: '修复状态', width: 120 },
+  { key: 'fixStatus', label: '解决/确认 · 本地修复', width: 220 },
   { key: 'status', label: '需求 / 任务状态', width: 130 },
   { key: 'priority', label: '优先级', width: 90 },
   { key: 'assignee', label: '责任人 / 执行人', width: 120 },
@@ -67,7 +67,7 @@ export const GLOBAL_COLUMNS: ColumnMeta[] = [
   { key: 'workBranch', label: '工作分支', minWidth: 200 },
   { key: 'createdAt', label: '创建时间', width: 160 },
   { key: 'changedDate', label: '更新时间', width: 160 },
-  { key: 'actions', label: '操作', width: 280, fixed: true, locked: true }
+  { key: 'actions', label: '操作', width: 340, fixed: true, locked: true }
 ]
 
 export const GLOBAL_COLUMN_KEYS = GLOBAL_COLUMNS.map(column => column.key)

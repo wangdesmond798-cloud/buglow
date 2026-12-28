@@ -149,6 +149,7 @@ const staticMenus: SysMenu[] = [
       { id: 8, parentId: 5, name: '菜单管理', type: 'M', path: '/system/menu', icon: 'Menu', sort: 3, visible: 1, enabled: 1 },
       { id: 9, parentId: 5, name: '部门管理', type: 'M', path: '/system/dept', icon: 'OfficeBuilding', sort: 4, visible: 1, enabled: 1 },
       { id: 11, parentId: 5, name: '外观与列表', type: 'M', path: '/system/theme', icon: 'Brush', sort: 5, visible: 1, enabled: 1 },
+      { id: 16, parentId: 5, name: 'AI Provider', type: 'M', path: '/system/ai-provider', icon: 'MagicStick', sort: 6, visible: 1, enabled: 1 },
       { id: 13, parentId: 5, name: '消息提醒', type: 'M', path: '/system/notify', icon: 'Bell', sort: 7, visible: 1, enabled: 1 },
       { id: 14, parentId: 5, name: '定时任务', type: 'M', path: '/system/job', icon: 'Clock', sort: 8, visible: 1, enabled: 1 }
     ]

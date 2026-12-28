@@ -23,4 +23,6 @@ public class CodexDispatchRequest {
     private Boolean autoExecute;
     /** 统一补充验收标准 */
     private String acceptance;
+    /** 任务归属账号ID（定时任务场景用于区分不同成员的本机执行，留空取当前登录用户） */
+    private Long userId;
 }

@@ -29,6 +29,8 @@ zentao:
 ai:
   cursor:
     enabled: ${CURSOR_ENABLED:true}
+    # 本机工作副本路径（每人本地后端各自配置，不写入共享数据库；留空则回退项目配置中的默认路径）
+    local-path: ${BUGFLOW_LOCAL_PATH:F:\NFProject1}
     # bridge 模式（推荐）：复用本机 Cursor IDE 登录态，无需单独登录或 API key。留空则回退直连 command。
     bridge-script: ${CURSOR_BRIDGE_SCRIPT:C:/Users/Administrator/WorkBuddy/Claw/cursor-cli-bridge/scripts/cursor_agent.py}
     python: ${CURSOR_PYTHON:C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.exe}

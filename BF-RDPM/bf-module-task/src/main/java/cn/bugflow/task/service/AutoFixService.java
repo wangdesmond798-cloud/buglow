@@ -4,6 +4,7 @@ import cn.bugflow.bug.entity.Bug;
 import cn.bugflow.bug.entity.ProjectModule;
 import cn.bugflow.bug.mapper.BugMapper;
 import cn.bugflow.bug.mapper.ProjectModuleMapper;
+import cn.bugflow.framework.auth.UserContext;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.AutoFixResult;
 import cn.bugflow.task.dto.ReworkRequest;
@@ -48,27 +49,60 @@ public class AutoFixService {
     private final ObjectMapper objectMapper;
     private final FixTaskMapper taskMapper;
     private final FixChatMessageMapper chatMessageMapper;
+    private final WorkspaceService workspaceService;
+    private final AiProviderService aiProviderService;
 
     public AutoFixResult autoFix(Long bugId, List<String> acceptance) {
-        log.info("收到一键修复请求 bugId={}", bugId);
+        return autoFix(bugId, acceptance, currentUserId());
+    }
+
+    /** 指定触发用户的一键修复（供批量修复、Codex 派单等后台线程调用） */
+    public AutoFixResult autoFix(Long bugId, List<String> acceptance, Long userId) {
+        log.info("收到一键修复请求 bugId={} userId={}", bugId, userId);
         Bug bug = requireBug(bugId);
-        validateWorkspace(bugId, bug);
+        WorkspaceService.Resolved resolved = validateWorkspace(bugId, bug, userId);
         FixTask task = taskService.create(new TaskCreateRequest() {{
             setBugId(bugId);
+            setUserId(userId);
             setIdempotencyKey("autofix-" + bugId + "-" + System.currentTimeMillis());
             setAcceptance(acceptance);
         }});
-        return startAndExecute(task, bug, false);
+        applyPersonalWorkspace(task, resolved);
+        return startAndExecute(task, bug, false, userId, resolved);
     }
 
     /** 人工复核发现结果不对：基于上一轮任务重新修改，保留历史任务并带上复核意见 */
     public AutoFixResult rework(Long taskId, ReworkRequest req) {
-        log.info("收到重新修复请求 taskId={}", taskId);
+        return rework(taskId, req, currentUserId());
+    }
+
+    public AutoFixResult rework(Long taskId, ReworkRequest req, Long userId) {
+        log.info("收到重新修复请求 taskId={} userId={}", taskId, userId);
         FixTask previous = taskService.get(taskId);
         Bug bug = requireBug(previous.getBugId());
-        validateWorkspace(previous.getBugId(), bug);
+        WorkspaceService.Resolved resolved = validateWorkspace(previous.getBugId(), bug, userId);
         FixTask task = taskService.rework(taskId, req);
-        return startAndExecute(task, bug, true);
+        task.setUserId(userId);
+        // 沿用上一轮 Cursor 会话，通过 --resume 保留上下文继续修正，而不是从零开始
+        if (StringUtils.hasText(previous.getChatId())) {
+            task.setChatId(previous.getChatId());
+        }
+        taskMapper.updateById(task);
+        applyPersonalWorkspace(task, resolved);
+        return startAndExecute(task, bug, true, userId, resolved);
+    }
+
+    private Long currentUserId() {
+        return UserContext.get() == null ? null : UserContext.get().getId();
+    }
+
+    /** 个人工作副本覆盖任务默认路径 */
+    private void applyPersonalWorkspace(FixTask task, WorkspaceService.Resolved resolved) {
+        if (!resolved.isPersonal()) {
+            return;
+        }
+        task.setWorkspace(resolved.getLocalPath());
+        taskMapper.updateById(task);
     }
 
     private Bug requireBug(Long bugId) {
@@ -80,38 +114,50 @@ public class AutoFixService {
         return bug;
     }
 
-    private void validateWorkspace(Long bugId, Bug bug) {
+    private WorkspaceService.Resolved validateWorkspace(Long bugId, Bug bug, Long userId) {
         ProjectModule module = moduleMapper.selectById(bug.getModuleId());
         if (module == null) {
             log.warn("修复中止：缺陷未关联项目 bugId={}", bugId);
             throw new BizException(400, "缺陷未关联项目，请先维护项目配置");
         }
-        if (!StringUtils.hasText(module.getLocalPath())) {
-            log.warn("修复中止：项目未配置本地工作副本 bugId={} moduleId={}", bugId, module.getId());
-            throw new BizException(400, "项目未配置本地工作副本路径，请先在项目配置中维护");
+        if (StringUtils.hasText(module.getDefaultProvider())
+                && !"cursor".equalsIgnoreCase(module.getDefaultProvider().trim())) {
+            throw new BizException(400, "当前项目默认 AI 为 " + module.getDefaultProvider().trim()
+                    + "（仅用于只读派单/预留），请到「系统管理 → 项目配置 → AI 与说明书」切换为 Cursor Agent 后再执行修复");
         }
         if (!cursorCliExecutor.isEnabled()) {
-            log.warn("修复中止：AI 执行器未启用（CURSOR_ENABLED=false）bugId={}", bugId);
-            throw new BizException(400, "AI 执行器未启用，请设置环境变量 CURSOR_ENABLED=true 并重启后端");
+            log.warn("修复中止：AI 执行器未启用 bugId={}", bugId);
+            throw new BizException(400, "AI 执行器未启用，请在「系统管理 → AI Provider」启用 cursor，或设置环境变量 CURSOR_ENABLED=true");
         }
-        Path workspace = Path.of(module.getLocalPath()).toAbsolutePath().normalize();
+        WorkspaceService.Resolved resolved = workspaceService.resolve(userId, module.getId(), module.getLocalPath());
+        if (!StringUtils.hasText(resolved.getLocalPath())) {
+            throw new BizException(400, "未配置本地工作副本路径，请在项目配置或「我的本机工作副本」中维护");
+        }
+        Path workspace = Path.of(resolved.getLocalPath()).toAbsolutePath().normalize();
         if (!Files.isDirectory(workspace)) {
-            log.warn("修复中止：本地工作副本目录不存在 bugId={} 目录={}", bugId, workspace);
-            throw new BizException(400, "本地工作副本目录不存在：" + workspace);
+            log.warn("修复中止：本机工作副本目录不存在 bugId={} 目录={}", bugId, workspace);
+            throw new BizException(400, "本机工作副本目录不存在：" + workspace
+                    + "（请在当前电脑的后端环境变量 BUGFLOW_LOCAL_PATH 中配置本机目录并重启后端）");
         }
+        log.info("使用本机工作副本 bugId={} userId={} 目录={} 来源={}",
+                bugId, userId, workspace, resolved.isPersonal() ? "BUGFLOW_LOCAL_PATH" : "项目配置");
+        return resolved;
     }
 
-    private AutoFixResult startAndExecute(FixTask task, Bug bug, boolean rework) {
+    private AutoFixResult startAndExecute(FixTask task, Bug bug, boolean rework,
+                                          Long userId, WorkspaceService.Resolved resolved) {
         Long bugId = bug.getId();
         taskService.assign(task.getId(), "cursor-executor");
         task = taskService.markFixing(task.getId(), "cursor-executor");
+        applyPersonalWorkspace(task, resolved);
 
         AutoFixResult result = new AutoFixResult();
         result.setTask(task);
         result.setChatId(task.getChatId());
+        result.setWorkspace(resolved.getLocalPath());
+        result.setBranch(task.getWorkBranch());
         Path workspace = Path.of(task.getWorkspace()).toAbsolutePath().normalize();
         result.setWorkspace(workspace.toString());
-        result.setBranch(task.getWorkBranch());
         String baseBranch = StringUtils.hasText(task.getBaseBranch()) ? task.getBaseBranch().trim() : "main";
         String originalBranch = gitQuiet(workspace, "branch", "--show-current");
         boolean isGitRepo = Boolean.TRUE.equals(gitQuietBool(workspace, "rev-parse", "--is-inside-work-tree"));
@@ -141,21 +187,28 @@ public class AutoFixService {
                 log.info("本地工作副本不是 Git 仓库，跳过所有 Git 操作，直接修改本地文件 bugId={} taskId={}", bugId, task.getId());
             }
 
-            // 创建 Cursor 会话，供后续在同一上下文里继续对话追加修改条件
-            String chatId = cursorCliExecutor.createChat();
+            // 复用上一轮会话（返工/继续修复），否则新建 Cursor 会话供后续追问续接
+            String chatId = task.getChatId();
+            boolean resumed = StringUtils.hasText(chatId);
+            if (!resumed) {
+                chatId = cursorCliExecutor.createChat();
+            }
             if (StringUtils.hasText(chatId)) {
                 task.setChatId(chatId);
                 taskMapper.updateById(task);
+                result.setChatId(chatId);
             }
-            log.info("已建立 Cursor 会话 taskId={} chatId={}", task.getId(), chatId);
+            log.info("{}Cursor 会话 taskId={} chatId={} 续接={}", resumed ? "沿用" : "已建立",
+                    task.getId(), chatId, resumed);
             saveMessage(task.getId(), "USER", buildFirstPrompt(bug, task), null, false, null, null);
-            saveMessage(task.getId(), "SYSTEM", "已创建 AI 对话会话，可在下方输入框继续补充修改条件。", null, false, null, null);
+            saveMessage(task.getId(), "SYSTEM", resumed
+                    ? "已沿用上一轮 AI 会话，本轮通过 --resume 保留上下文继续修改；可在下方继续补充条件。"
+                    : "已创建 AI 对话会话，可在下方输入框继续补充修改条件。", null, false, null, null);
 
             long started = System.currentTimeMillis();
             log.info("开始调用 Cursor bugId={} taskId={} 工作副本={} 是否返工={} 会话={}（代码改动在此目录实时发生）",
                     bugId, task.getId(), workspace, rework, chatId);
             String output = cursorCliExecutor.execute(task, bug, chatId);
-            long durationMs = System.currentTimeMillis() - started;
             ExecutionReport report = parse(output);
             // 首轮可能由 CLI 直接带出 session_id（bridge 模式已预建，这里做兜底）
             String sessionId = findText(parseRoot(output), "session_id", "sessionId");
@@ -164,6 +217,28 @@ public class AutoFixService {
                 taskMapper.updateById(task);
                 log.info("已回写 Cursor 会话 taskId={} chatId={}（来自响应）", task.getId(), sessionId);
             }
+
+            // AI Provider 控制台可配置 autoRetryMax（默认 1 次）：
+            // 失败时在同一会话里自动续轮一次，把上一轮失败原因带给 Cursor 继续修正。
+            int maxRetry = aiProviderService.autoRetryMax();
+            int retried = 0;
+            while (!isSucceeded(report) && retried < maxRetry) {
+                retried++;
+                String reason = StringUtils.hasText(report.errorMessage)
+                        ? report.errorMessage : "上一轮未产生有效的修复结果";
+                String retryPrompt = String.format(
+                        "上一轮自动修复未成功（原因：%s）。请基于当前本地工作区已有改动继续修正，" +
+                                "严格遵守项目 Agent 说明书与禁止 Git 操作约束；" +
+                                "完成后按「修改」「变更文件」「验证建议」三段用中文简明反馈。",
+                        truncate(reason, 800));
+                saveMessage(task.getId(), "USER", retryPrompt, null, false, null, null);
+                log.info("自动续轮重试 taskId={} 第={}次 原因={}", task.getId(), retried, reason);
+                output = cursorCliExecutor.run(retryPrompt, workspace.toString(), task.getChatId());
+                report = parse(output);
+                saveMessage(task.getId(), "ASSISTANT", report.testSummary, report.changedFiles,
+                        isSucceeded(report), report.errorMessage, null);
+            }
+            long durationMs = System.currentTimeMillis() - started;
 
             // 变更文件与提交列表同样为尽力而为：优先用 Cursor 输出，取不到再用 Git，Git 不可用则留空。
             String changedFiles = StringUtils.hasText(report.changedFiles)
@@ -239,6 +314,11 @@ public class AutoFixService {
             result.setMessage((rework ? "重新修复失败：" : "自动修复失败：") + message);
         }
         return result;
+    }
+
+    /** Cursor 是否已完成执行（subtype=success / is_error=false / testPassed），不等于测试人工通过 */
+    private boolean isSucceeded(ExecutionReport report) {
+        return report != null && (Boolean.TRUE.equals(report.execSucceeded) || Boolean.TRUE.equals(report.testPassed));
     }
 
     private String resolveBaseRef(Path workspace, String baseBranch) {
@@ -347,7 +427,8 @@ public class AutoFixService {
     }
 
     private String buildFirstPrompt(Bug bug, FixTask task) {
-        return String.format("修复缺陷 #%d：%s", bug.getId(), bug.getTitle())
+        Long displayBugId = bug.getSourceBugId() == null ? bug.getId() : bug.getSourceBugId();
+        return String.format("修复缺陷 #%d：%s", displayBugId, bug.getTitle())
                 + (StringUtils.hasText(task.getAcceptance()) ? "\n验收标准：" + task.getAcceptance() : "");
     }
 
@@ -371,7 +452,7 @@ public class AutoFixService {
             report.testPassed = findBool(root, "testPassed", "test_passed", "testsPassed");
             // Cursor 标准成功标志：subtype=success 或 is_error=false。
             // 注意：这只代表"AI 已执行并给出修复说明"，不等于"已跑测试通过"，故只作为执行成功判定，
-            // 真正的测试结论仍需人工复核（任务进入 REVIEWING 待复核状态）。
+            // 真正的测试结论仍需人工复核（任务进入 LOCAL_FIXED 本地已修复状态）。
             if (report.testPassed == null) {
                 String subtype = findText(root, "subtype");
                 Boolean isError = findBool(root, "is_error", "isError");

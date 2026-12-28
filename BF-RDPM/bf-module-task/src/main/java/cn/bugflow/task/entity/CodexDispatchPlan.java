@@ -13,6 +13,8 @@ import java.time.LocalDateTime;
 public class CodexDispatchPlan {
     @TableId(type = IdType.AUTO)
     private Long id;
+    /** 发起人账号ID（隔离不同成员的派单计划） */
+    private Long userId;
     private String name;
     /** MANUAL / SCHEDULED */
     private String triggerType;

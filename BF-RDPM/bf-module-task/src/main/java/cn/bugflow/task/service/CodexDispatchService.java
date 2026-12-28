@@ -4,6 +4,7 @@ import cn.bugflow.bug.entity.Bug;
 import cn.bugflow.bug.entity.ProjectModule;
 import cn.bugflow.bug.mapper.BugMapper;
 import cn.bugflow.bug.mapper.ProjectModuleMapper;
+import cn.bugflow.framework.auth.UserContext;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.AutoFixResult;
 import cn.bugflow.task.dto.CodexDispatchRequest;
@@ -33,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -50,8 +52,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class CodexDispatchService {
 
-    private static final Set<String> ACTIVE_TASK_STATUS = Set.of("CREATED", "ASSIGNED", "FIXING", "REVIEWING");
-    private static final Set<String> DONE_BUG_STATUS = Set.of("FIXED", "IGNORED");
+    /** 仅真正占用本地工作副本的状态才算「进行中」；LOCAL_FIXED 是已完成的本地修复终态，不阻塞再次派单 */
+    private static final Set<String> ACTIVE_TASK_STATUS = Set.of("CREATED", "ASSIGNED", "FIXING");
+    private static final Set<String> DONE_BUG_STATUS = Set.of("FIXED", "IGNORED", "AI_RESOLVED");
     private static final DateTimeFormatter NAME_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     /** 单线程串行执行器：全系统同一时刻只有一个派单计划在驱动 Cursor */
@@ -69,15 +72,19 @@ public class CodexDispatchService {
     private final FixTaskMapper taskMapper;
     private final CodexDispatchExecutor codexDispatchExecutor;
     private final AutoFixService autoFixService;
+    private final TaskService taskService;
     private final CursorCliExecutor cursorCliExecutor;
+    private final WorkspaceService workspaceService;
 
     /** 创建派单计划；autoExecute=true 时后台串行交给 Cursor 执行 */
     @Transactional
     public CodexDispatchResult create(CodexDispatchRequest req) {
+        CodexDispatchRequest request = req == null ? new CodexDispatchRequest() : req;
+        Long userId = request.getUserId() != null ? request.getUserId()
+                : (UserContext.get() == null ? null : UserContext.get().getId());
         if (!cursorCliExecutor.isEnabled()) {
             throw new BizException(400, "Cursor 执行器未启用，请设置 CURSOR_ENABLED=true 并重启后端");
         }
-        CodexDispatchRequest request = req == null ? new CodexDispatchRequest() : req;
         boolean autoExecute = request.getAutoExecute() == null || request.getAutoExecute();
         String acceptance = StringUtils.hasText(request.getAcceptance()) ? request.getAcceptance().trim() : "";
 
@@ -102,6 +109,7 @@ public class CodexDispatchService {
         CodexDispatchPlan plan = new CodexDispatchPlan();
         plan.setName(StringUtils.hasText(request.getName()) ? request.getName().trim()
                 : "Codex 派单 " + LocalDateTime.now().format(NAME_TIME));
+        plan.setUserId(userId);
         plan.setTriggerType(triggerType);
         plan.setStatus(autoExecute ? "RUNNING" : "COMPLETED");
         plan.setTitleKeywords(titleKeywords.isEmpty() ? null : titleKeywords);
@@ -152,11 +160,11 @@ public class CodexDispatchService {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
-                        executor.submit(() -> runPlan(planId, acceptanceCopy));
+                        executor.submit(() -> runPlan(planId, acceptanceCopy, userId));
                     }
                 });
             } else {
-                executor.submit(() -> runPlan(planId, acceptanceCopy));
+                executor.submit(() -> runPlan(planId, acceptanceCopy, userId));
             }
         }
         return detail(plan.getId());
@@ -164,6 +172,7 @@ public class CodexDispatchService {
 
     /** 手动启动一个“仅生成计划”的待执行项 */
     public CodexDispatchResult execute(Long planId, String acceptance) {
+        Long userId = UserContext.get() == null ? null : UserContext.get().getId();
         CodexDispatchPlan plan = planMapper.selectById(planId);
         if (plan == null) {
             throw new BizException(404, "派单计划不存在");
@@ -179,7 +188,7 @@ public class CodexDispatchService {
         plan.setFinishedAt(null);
         planMapper.updateById(plan);
         cancelled.remove(planId);
-        executor.submit(() -> runPlan(planId, acceptance == null ? "" : acceptance.trim()));
+        executor.submit(() -> runPlan(planId, acceptance == null ? "" : acceptance.trim(), userId));
         return detail(planId);
     }
 
@@ -191,7 +200,10 @@ public class CodexDispatchService {
             Set<Long> wanted = new LinkedHashSet<>(moduleIds);
             modules = modules.stream().filter(m -> wanted.contains(m.getId())).collect(Collectors.toList());
         }
-        modules = modules.stream().filter(m -> StringUtils.hasText(m.getLocalPath())).collect(Collectors.toList());
+        Long currentUserId = UserContext.get() == null ? null : UserContext.get().getId();
+        modules = modules.stream()
+                .filter(m -> StringUtils.hasText(workspaceService.resolve(currentUserId, m.getId(), m.getLocalPath()).getLocalPath()))
+                .collect(Collectors.toList());
         if (modules.isEmpty()) {
             return Collections.emptyList();
         }
@@ -207,6 +219,8 @@ public class CodexDispatchService {
             }
             Long active = taskMapper.selectCount(Wrappers.<FixTask>lambdaQuery()
                     .eq(FixTask::getBugId, bug.getId())
+                    .eq(currentUserId != null, FixTask::getUserId, currentUserId)
+                    .isNull(currentUserId == null, FixTask::getUserId)
                     .in(FixTask::getStatus, ACTIVE_TASK_STATUS));
             if (active != null && active > 0) {
                 continue;
@@ -217,7 +231,7 @@ public class CodexDispatchService {
     }
 
     /** 后台串行执行派单计划 */
-    private void runPlan(Long planId, String acceptance) {
+    private void runPlan(Long planId, String acceptance, Long userId) {
         List<String> acceptanceList = parseAcceptance(acceptance);
         List<CodexDispatchItem> items = itemMapper.selectList(Wrappers.<CodexDispatchItem>lambdaQuery()
                 .eq(CodexDispatchItem::getPlanId, planId)
@@ -243,7 +257,7 @@ public class CodexDispatchService {
             log.info("Codex 派单执行 planId={} batch={} bugId={} module={}",
                     planId, item.getBatchNo(), item.getBugId(), item.getModuleName());
             try {
-                AutoFixResult result = autoFixService.autoFix(item.getBugId(), acceptanceList);
+                AutoFixResult result = autoFixService.autoFix(item.getBugId(), acceptanceList, userId);
                 if (result != null) {
                     item.setTaskId(result.getTask() == null ? null : result.getTask().getId());
                     item.setChatId(result.getChatId());
@@ -313,36 +327,89 @@ public class CodexDispatchService {
                 planId, plan.getStatus(), plan.getSucceeded(), plan.getFailed(), plan.getSkipped());
     }
 
-    public void cancel(Long planId) {
-        CodexDispatchPlan plan = planMapper.selectById(planId);
+    private void requireOwner(CodexDispatchPlan plan) {
         if (plan == null) {
             throw new BizException(404, "派单计划不存在");
         }
+        Long me = UserContext.get() == null ? null : UserContext.get().getId();
+        if (plan.getUserId() != null && me != null && !plan.getUserId().equals(me)) {
+            throw new BizException(404, "派单计划不存在或不属于当前账号");
+        }
+    }
+
+    public void cancel(Long planId) {
+        CodexDispatchPlan plan = planMapper.selectById(planId);
+        requireOwner(plan);
         if (!"RUNNING".equals(plan.getStatus())) {
             throw new BizException(409, "只有执行中的派单计划可以取消");
         }
         cancelled.add(planId);
         plan.setStatus("CANCELLED");
         planMapper.updateById(plan);
+        List<CodexDispatchItem> items = itemMapper.selectList(Wrappers.<CodexDispatchItem>lambdaQuery()
+                .eq(CodexDispatchItem::getPlanId, planId));
+        List<Long> runningBugIds = new ArrayList<>();
+        for (CodexDispatchItem item : items) {
+            if ("PENDING".equals(item.getStatus())) {
+                item.setStatus("CANCELLED");
+                item.setMessage("派单计划已取消");
+                item.setFinishedAt(LocalDateTime.now());
+                itemMapper.updateById(item);
+            } else if ("RUNNING".equals(item.getStatus())) {
+                runningBugIds.add(item.getBugId());
+                item.setStatus("CANCELLED");
+                item.setMessage("派单计划已取消");
+                item.setFinishedAt(LocalDateTime.now());
+                itemMapper.updateById(item);
+            }
+        }
+        int released = taskService.releaseInProgress(
+                runningBugIds.stream().filter(Objects::nonNull).collect(Collectors.toList()), plan.getUserId());
+        refreshCounters(planId);
+        log.info("Codex 派单收到取消请求 planId={} 释放进行中任务={}", planId, released);
     }
 
     public CodexDispatchResult detail(Long planId) {
         CodexDispatchPlan plan = planMapper.selectById(planId);
-        if (plan == null) {
-            throw new BizException(404, "派单计划不存在");
-        }
+        requireOwner(plan);
         List<CodexDispatchItem> items = itemMapper.selectList(Wrappers.<CodexDispatchItem>lambdaQuery()
                 .eq(CodexDispatchItem::getPlanId, planId)
                 .orderByAsc(CodexDispatchItem::getBatchNo)
                 .orderByAsc(CodexDispatchItem::getId));
+        fillSourceBugIds(items);
         CodexDispatchResult result = new CodexDispatchResult();
         result.setPlan(plan);
         result.setItems(items);
         return result;
     }
 
+    /** 回填禅道缺陷编号，保证派单计划界面与缺陷列表「编号」列口径一致 */
+    private void fillSourceBugIds(List<CodexDispatchItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        Set<Long> ids = new LinkedHashSet<>();
+        for (CodexDispatchItem item : items) {
+            if (item.getBugId() != null) {
+                ids.add(item.getBugId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        Map<Long, Long> sourceById = new HashMap<>();
+        for (Bug bug : bugMapper.selectBatchIds(ids)) {
+            sourceById.put(bug.getId(), bug.getSourceBugId() == null ? bug.getId() : bug.getSourceBugId());
+        }
+        for (CodexDispatchItem item : items) {
+            item.setSourceBugId(sourceById.getOrDefault(item.getBugId(), item.getBugId()));
+        }
+    }
+
     public List<CodexDispatchPlan> list() {
+        Long me = UserContext.get() == null ? null : UserContext.get().getId();
         return planMapper.selectList(Wrappers.<CodexDispatchPlan>lambdaQuery()
+                .and(me != null, w -> w.eq(CodexDispatchPlan::getUserId, me).or().isNull(CodexDispatchPlan::getUserId))
                 .orderByDesc(CodexDispatchPlan::getCreatedAt)
                 .last("limit 50"));
     }

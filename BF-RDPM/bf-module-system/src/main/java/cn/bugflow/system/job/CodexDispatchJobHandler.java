@@ -41,10 +41,20 @@ public class CodexDispatchJobHandler implements JobHandler {
                     req.setAutoExecute(true);
                 } catch (Exception e) {
                     log.warn("Codex 派单定时任务参数解析失败，按纯文本验收标准处理：{}", e.getMessage());
+                    req = new CodexDispatchRequest();
                     req.setAcceptance(trimmed);
                 }
             } else {
+                req = new CodexDispatchRequest();
                 req.setAcceptance(trimmed);
+            }
+        }
+        // 多人各自本机运行后端时，用环境变量区分定时任务归属账号，避免两边共享库任务串扰
+        if (req.getUserId() == null && StringUtils.hasText(System.getenv("BUGFLOW_JOB_USER_ID"))) {
+            try {
+                req.setUserId(Long.valueOf(System.getenv("BUGFLOW_JOB_USER_ID").trim()));
+            } catch (NumberFormatException e) {
+                log.warn("BUGFLOW_JOB_USER_ID 不是有效数字，已忽略：{}", System.getenv("BUGFLOW_JOB_USER_ID"));
             }
         }
         CodexDispatchResult result = codexDispatchService.create(req);

@@ -109,7 +109,64 @@
             </el-form-item>
           </el-form>
           <div class="form-hint">
-            此处是项目级配置。创建修复任务时后端自动按缺陷所属项目读取仓库、基准分支与本机工作副本路径；AI 执行器启用后会以该目录作为工作目录。只保存配置不会自动拉取代码或修改代码。
+            此处是项目级默认工作副本路径。本机后端未设置环境变量 <code>BUGFLOW_LOCAL_PATH</code> 时使用该目录。只保存配置不会自动拉取代码或修改代码。
+          </div>
+
+          <el-divider content-position="left">我的本机执行位置（由本机后端配置决定）</el-divider>
+          <el-alert type="info" :closable="false" show-icon
+            title="你和同事各在本机运行后端与 Cursor，仅数据库在服务器共享。每人本机路径写在自己电脑的后端环境变量 BUGFLOW_LOCAL_PATH 中，不写入共享数据库，因此两人可同时修复各自本地副本而互不覆盖。" />
+          <el-form label-width="110px" style="margin-top: 10px">
+            <el-form-item label="当前本机目录">
+              <el-tag v-if="myWs?.localPath" type="success" size="small">{{ myWs.localPath }}</el-tag>
+              <el-tag v-else type="warning" size="small">未配置</el-tag>
+              <el-tag v-if="myWs?.source === 'env'" type="primary" size="small" effect="plain" style="margin-left: 6px">来自 BUGFLOW_LOCAL_PATH</el-tag>
+              <el-tag v-else-if="myWs?.source === 'project'" size="small" effect="plain" style="margin-left: 6px">项目默认路径</el-tag>
+              <el-button link type="primary" style="margin-left: 8px" @click="loadMyWorkspace">刷新</el-button>
+            </el-form-item>
+          </el-form>
+          <div v-if="form.id" class="form-hint agent-cmd">
+            <div>修改本机目录：在自己电脑的后端启动环境中设置 <code>BUGFLOW_LOCAL_PATH=D:\NFProject\NF-RDPM</code>（或在本地 <code>application-local.yml</code> 中配置 <code>ai.cursor.local-path</code>），然后重启<strong>本机后端</strong>即可生效。无需运行任何代理程序。</div>
+          </div>
+        </el-tab-pane>
+        <el-tab-pane v-if="form.id" label="AI 与说明书" name="ai">
+          <div class="ai-layout">
+            <div class="ai-panel">
+              <h4>项目说明书</h4>
+              <p class="form-hint">AI 执行一键修复、继续修复与对话追问时都会读取并严格遵守以下说明，例如：不允许修改公共类、不允许直接修改数据库。</p>
+              <el-input
+                v-model="aiConfig.agentInstructions"
+                type="textarea"
+                :rows="9"
+                :disabled="!canManage"
+                placeholder="不允许修改公共类&#10;不允许直接修改数据库"
+              />
+              <div class="ai-panel-actions">
+                <el-button v-if="canManage" type="primary" :loading="savingAi" @click="saveProjectAi">保存说明书</el-button>
+              </div>
+            </div>
+            <div class="ai-panel">
+              <h4>AI 热切换</h4>
+              <p class="form-hint">改这里即可换 Provider，保存后无需重启本机后端，下一轮「一键修复 / 继续修复」就会用新的 Provider。</p>
+              <el-alert type="info" :closable="false" show-icon class="ai-current">
+                当前默认 AI：<strong>{{ currentProviderLabel }}</strong>
+              </el-alert>
+              <el-form label-width="90px" style="margin-top: 12px">
+                <el-form-item label="选择 Provider">
+                  <el-select v-model="aiConfig.defaultProvider" :disabled="!canManage" clearable placeholder="使用全局默认" style="width: 100%">
+                    <el-option
+                      v-for="p in enabledProviders"
+                      :key="p.code"
+                      :label="`${p.name}（${p.code}）`"
+                      :value="p.code"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item>
+                  <el-button v-if="canManage" type="primary" :loading="savingAi" @click="saveProjectAi">设为该项目默认 AI</el-button>
+                </el-form-item>
+              </el-form>
+              <p class="form-hint">若列表为空，请执行 <code>sql/patch_ai_console.sql</code> 初始化 AI Provider；本项目成员的本地工作副本路径仍由各自电脑的 <code>BUGFLOW_LOCAL_PATH</code> 决定。</p>
+            </div>
           </div>
         </el-tab-pane>
         <el-tab-pane v-if="form.id" label="项目成员" name="members">
@@ -135,12 +192,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getModulesForEdit, getSyncLogs, saveModule, getProjectCredentials,
-  getProjectMembers, saveProjectMembers, listCandidateUsers, testRepoConnection
+  getProjectMembers, saveProjectMembers, listCandidateUsers, testRepoConnection,
+  getLocalWorkspace, getAiProviders, saveModuleAiConfig
 } from '../../../api'
-import type { ProjectCredential, ProjectMemberVO, ProjectModule, RepoTestResult, SyncLog, SysUser } from '../../../types'
+import type { AiProvider, LocalWorkspaceVO, ProjectCredential, ProjectMemberVO, ProjectModule, RepoTestResult, SyncLog, SysUser } from '../../../types'
 import { userState } from '../../../store/user'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
@@ -157,6 +215,30 @@ const enabled = ref(true)
 const saving = ref(false)
 const testingRepo = ref(false)
 const repoTest = reactive<RepoTestResult>({ connected: false })
+const myWs = ref<LocalWorkspaceVO | null>(null)
+const providers = ref<AiProvider[]>([])
+const savingAi = ref(false)
+const aiConfig = reactive({ agentInstructions: '', defaultProvider: '' })
+const enabledProviders = computed(() => providers.value.filter(p => p.enabled === 1))
+const currentProviderLabel = computed(() => {
+  const code = aiConfig.defaultProvider
+  if (!code) return '全局默认（Cursor Agent）'
+  const found = providers.value.find(p => p.code === code)
+  return found ? `${found.name}（${code}）` : code
+})
+
+async function loadMyWorkspace() {
+  if (!form.id) {
+    myWs.value = null
+    return
+  }
+  try {
+    const res = await getLocalWorkspace(form.id)
+    myWs.value = res.data || null
+  } catch {
+    myWs.value = null
+  }
+}
 
 const emptyForm = (): ProjectModule => ({
   id: 0, code: '', name: '', description: '', deptId: undefined,
@@ -212,7 +294,39 @@ async function openModule(module?: ProjectModule) {
     members.value = memberRes.data || []
     transferValue.value = members.value.map(m => m.userId)
   }
+  aiConfig.agentInstructions = module?.agentInstructions || credential.agentInstructions || ''
+  aiConfig.defaultProvider = module?.defaultProvider || credential.defaultProvider || ''
   moduleVisible.value = true
+  await Promise.all([loadMyWorkspace(), loadProviders()])
+}
+
+async function loadProviders() {
+  try {
+    const res = await getAiProviders()
+    providers.value = res.data || []
+  } catch {
+    providers.value = []
+  }
+}
+
+async function saveProjectAi() {
+  if (!form.id) return
+  savingAi.value = true
+  try {
+    await saveModuleAiConfig(form.id, {
+      agentInstructions: aiConfig.agentInstructions.trim(),
+      defaultProvider: aiConfig.defaultProvider || undefined
+    })
+    credential.agentInstructions = aiConfig.agentInstructions.trim()
+    credential.defaultProvider = aiConfig.defaultProvider || undefined
+    ElMessage.success('项目 AI 配置已保存，下一轮修复即刻生效')
+    await load()
+  } catch (e: unknown) {
+    const err = e as { response?: { data?: { message?: string } }; message?: string }
+    ElMessage.error(err.response?.data?.message || err.message || '保存失败')
+  } finally {
+    savingAi.value = false
+  }
 }
 
 async function testLocalRepo() {
@@ -258,7 +372,9 @@ async function submitModule() {
       configJson: credential.configJson,
       repo: credential.repo,
       defaultBranch: credential.defaultBranch,
-      localPath: credential.localPath
+      localPath: credential.localPath,
+      agentInstructions: aiConfig.agentInstructions.trim(),
+      defaultProvider: aiConfig.defaultProvider || undefined
     })
     if (form.id && saved.data?.id) {
       await saveProjectMembers(saved.data.id, transferValue.value)
@@ -275,7 +391,7 @@ onMounted(async () => {
   await load()
   // 从缺陷页「去配置」跳转过来时，自动打开对应项目的代码仓库页签
   const moduleId = Number(route.query.moduleId)
-  if (moduleId && canManage.value) {
+  if (moduleId) {
     const target = modules.value.find(m => m.id === moduleId)
     if (target) {
       await openModule(target)
@@ -292,4 +408,51 @@ h3 { margin: 4px 0 14px; }
 .repo-test { margin-left: 12px; font-size: 12px; }
 .repo-test.ok { color: #16a34a; }
 .repo-test.bad { color: #dc2626; }
+.agent-cmd { line-height: 1.8; }
+.agent-warn { margin-top: 6px; color: #fbbf24; }
+.agent-warn code { color: #fde68a; }
+.agent-cmd code {
+  display: block;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  color: #c7d2fe;
+  font-size: 11px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.ai-layout {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .ai-layout { grid-template-columns: 1fr; }
+}
+.ai-panel {
+  padding: 16px;
+  border-radius: calc(var(--bf-radius, 8px) + 2px);
+  background: color-mix(in srgb, var(--bf-primary) 4%, var(--bf-card-bg, #151e2e));
+  border: 1px solid color-mix(in srgb, var(--bf-primary) 16%, var(--bf-border, #e2e8f0));
+}
+.ai-panel h4 {
+  margin: 0 0 8px;
+  color: var(--bf-text, #0f172a);
+  font-size: 15px;
+}
+.ai-panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.ai-current strong { color: var(--bf-primary, #0b7285); }
+.ai-panel code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--bf-primary) 10%, transparent);
+  color: var(--bf-primary, #0b7285);
+}
 </style>

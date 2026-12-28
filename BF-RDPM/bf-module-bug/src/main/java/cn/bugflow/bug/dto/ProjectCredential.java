@@ -16,4 +16,8 @@ public class ProjectCredential {
     private String defaultBranch;
     /** 本机 Git 工作副本绝对路径 */
     private String localPath;
+    /** 项目 Agent 说明书 */
+    private String agentInstructions;
+    /** 项目默认 AI Provider 编码 */
+    private String defaultProvider;
 }

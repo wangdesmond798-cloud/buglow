@@ -38,6 +38,10 @@ public class ProjectModule {
     private String defaultBranch;
     /** 本机 Git 工作副本绝对路径，AI 执行器以此作为工作目录 */
     private String localPath;
+    /** 项目 Agent 说明书：AI 执行时读取并严格遵守（如：不允许修改公共类、不允许直接修改数据库） */
+    private String agentInstructions;
+    /** 项目默认 AI Provider 编码（如 cursor）；为空则使用全局默认 */
+    private String defaultProvider;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import cn.bugflow.bug.dto.SyncResult;
 import cn.bugflow.bug.dto.ZentaoConnection;
 import cn.bugflow.bug.entity.Bug;
+import cn.bugflow.bug.entity.BugHistory;
 import cn.bugflow.bug.entity.ProjectModule;
 import cn.bugflow.bug.entity.Requirement;
 import cn.bugflow.bug.entity.SyncLog;
@@ -19,8 +20,12 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 @Service
@@ -34,6 +39,16 @@ public class SyncService {
     private final SyncLogMapper syncLogMapper;
     private final CredentialCrypto credentialCrypto;
     private final ZentaoImageService zentaoImageService;
+    private final ZentaoHtmlSanitizer htmlSanitizer;
+    private final BugHistoryService bugHistoryService;
+
+    /** 单线程串行补拉操作历史，避免与缺陷主同步争抢禅道连接，也不阻塞同步接口返回 */
+    private final ExecutorService historyExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "bugflow-history-sync");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean historyRunning = new AtomicBoolean(false);
 
     @Value("${zentao.sync-enabled:false}")
     private boolean syncEnabled;
@@ -66,6 +81,7 @@ public class SyncService {
                     Wrappers.<ProjectModule>lambdaQuery()
                             .eq(ProjectModule::getEnabled, 1)
                             .isNotNull(ProjectModule::getZentaoProductId));
+            List<PendingHistory> historyJobs = new ArrayList<>();
 
             for (ProjectModule module : modules) {
                 // 未配置连接的项目直接跳过，避免单个项目拖垮整批同步
@@ -89,6 +105,10 @@ public class SyncService {
                         result.setFetched(result.getFetched() + rows.size());
                         for (Map<String, Object> row : rows) {
                             applyRow(module, row, result, conn);
+                            Long sourceId = asLong(row.get("id"));
+                            if (sourceId != null) {
+                                historyJobs.add(new PendingHistory(conn, sourceId));
+                            }
                         }
                         page++;
                     }
@@ -113,6 +133,16 @@ public class SyncService {
                     result.appendError(msg);
                     log.warn(msg);
                 }
+            }
+            if (!historyJobs.isEmpty() && historyRunning.compareAndSet(false, true)) {
+                List<PendingHistory> jobs = List.copyOf(historyJobs);
+                historyExecutor.submit(() -> {
+                    try {
+                        syncHistories(jobs);
+                    } finally {
+                        historyRunning.set(false);
+                    }
+                });
             }
         } catch (Exception e) {
             result.setError(e.getMessage());
@@ -151,7 +181,7 @@ public class SyncService {
         bug.setSourceStatusName(normalizeStatusName(row.get("statusName"), row.get("status")));
         bug.setResolveStatus(resolveStatus(row));
         bug.setConfirmStatus(confirmStatus(row));
-        String stepsHtml = cleanHtml(joinSteps(row.get("steps"), row.get("description")));
+        String stepsHtml = htmlSanitizer.rich(joinSteps(row.get("steps"), row.get("description")));
         bug.setSteps(zentaoImageService.localizeImages(stepsHtml, conn));
         bug.setAssignee(normalize(asUser(row.get("assignedTo"))));
         bug.setChangedDate(firstDateTime(row.get("changedDate"), row.get("lastEditedDate"), row.get("openedDate")));
@@ -181,7 +211,7 @@ public class SyncService {
         requirement.setSourceSystem("zentao");
         requirement.setSourceStoryId(sourceId);
         requirement.setTitle(asStr(row.get("title")));
-        String descHtml = cleanHtml(joinSteps(row.get("description"), row.get("spec")));
+        String descHtml = htmlSanitizer.rich(joinSteps(row.get("description"), row.get("spec")));
         requirement.setDescription(zentaoImageService.localizeImages(descHtml, conn));
         requirement.setSourceStatus(normalize(asStr(row.get("status"))));
         requirement.setStatus(normalizeStoryStatus(requirement.getSourceStatus()));
@@ -329,30 +359,34 @@ public class SyncService {
         };
     }
 
-    /** 去掉禅道 steps/description 里的 HTML 标签，保留纯文本 */
-    private String cleanHtml(String text) {
-        if (text == null || text.isBlank()) return text;
-        // 先保护 img 标签，清洗其它 HTML 后再还原，保留问题描述里的截图
-        java.util.List<String> imgs = new java.util.ArrayList<>();
-        java.util.regex.Matcher im = java.util.regex.Pattern.compile("<img\\b[^>]*/?>").matcher(text);
-        StringBuffer guard = new StringBuffer();
-        while (im.find()) {
-            imgs.add(im.group());
-            im.appendReplacement(guard, "@@IMG" + (imgs.size() - 1) + "@@");
+    /** 后台串行补拉每个缺陷的操作历史与评论；单条失败不影响其它缺陷 */
+    private void syncHistories(List<PendingHistory> jobs) {
+        int changed = 0;
+        for (PendingHistory job : jobs) {
+            try {
+                changed += bugHistoryService.sync(job.conn(), job.sourceBugId());
+            } catch (Exception e) {
+                log.warn("补拉禅道缺陷历史失败 bugId={}: {}", job.sourceBugId(), e.getMessage());
+            }
         }
-        im.appendTail(guard);
-        String result = guard.toString()
-                .replaceAll("<br\\s*/?>", "\n")
-                .replaceAll("</(p|li|div|h[1-6])>", "\n")
-                .replaceAll("<[^>]+>", "")
-                .replace("&nbsp;", " ")
-                .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-                .replaceAll("\n{3,}", "\n\n")
-                .trim();
-        for (int i = 0; i < imgs.size(); i++) {
-            result = result.replace("@@IMG" + i + "@@", imgs.get(i));
+        log.info("禅道缺陷历史补拉完成 bugs={} 条数={}", jobs.size(), changed);
+    }
+
+    /** 详情打开时按需立即补拉单个缺陷的历史记录 */
+    public List<BugHistory> syncHistoryForBug(Long bugId) {
+        Bug bug = bugMapper.selectById(bugId);
+        if (bug == null) {
+            throw new cn.bugflow.framework.common.BizException(404, "缺陷不存在");
         }
-        return result;
+        ProjectModule module = moduleMapper.selectById(bug.getModuleId());
+        if (module == null) return List.of();
+        ZentaoConnection conn = connectionFor(module);
+        if (conn == null || !conn.configured()) return List.of();
+        bugHistoryService.sync(conn, bug.getSourceBugId());
+        return bugHistoryService.listByBug(bug.getSourceBugId());
+    }
+
+    private record PendingHistory(ZentaoConnection conn, Long sourceBugId) {
     }
 
     /** 从多个候选字段里取第一个能解析的时间 */

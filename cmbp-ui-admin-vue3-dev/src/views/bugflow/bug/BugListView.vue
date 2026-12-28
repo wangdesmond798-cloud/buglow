@@ -10,6 +10,9 @@
       <span class="project-bar-tip">
         {{ currentModule ? (currentModule.description || `负责人：${currentModule.owner || '-'}`) : '' }}
       </span>
+      <el-button v-if="currentModuleId" link type="primary" style="margin-left: auto" @click="openInstructions">
+        项目说明书
+      </el-button>
     </div>
 
     <div class="stats-grid" v-loading="loading">
@@ -78,7 +81,7 @@
     >
       <template #title>{{ reworkingTaskId !== null ? '重新修改' : '一键修复' }}执行中 · 已用时 {{ autoFixElapsed }} 秒</template>
       <template #default>
-        {{ reworkingTaskId !== null ? `任务 #${reworkingTaskId}` : `缺陷 #${autoFixingId}` }} 正在本地工作副本中由 Cursor 修改代码。请打开该项目配置的本地目录查看文件实时变化；执行完成后此处自动显示结果。
+        {{ reworkingTaskId !== null ? `任务 #${reworkingTaskId}` : `缺陷 #${bugNo(autoFixingId)}` }} 正在本地工作副本中由 Cursor 修改代码。请打开该项目配置的本地目录查看文件实时变化；执行完成后此处自动显示结果。
       </template>
     </el-alert>
 
@@ -126,6 +129,10 @@
               <el-tag :type="row.confirmStatus === 'CONFIRMED' ? 'primary' : 'warning'" size="small" effect="plain">
                 {{ row.confirmStatus === 'CONFIRMED' ? '已确认' : '未确认' }}
               </el-tag>
+              <el-tag v-if="row.fixStatus && row.fixStatus !== 'PENDING' && row.fixStatus !== 'ASSIGNED'"
+                :type="statusType(row.fixStatus)" size="small" effect="dark">
+                {{ statusLabel(row.fixStatus) }}
+              </el-tag>
             </div>
           </template>
         </el-table-column>
@@ -138,8 +145,13 @@
             >一键修复</el-button>
             <el-button link type="primary" @click="openCreateTask(row as BugItem)">建任务</el-button>
             <el-button
-              v-if="row.fixStatus !== 'FIXED' && row.fixStatus !== 'RESOLVED'"
+              v-if="!['FIXED', 'RESOLVED', 'AI_RESOLVED'].includes(row.fixStatus)"
               link type="success"
+              @click="markLocalAiResolved(row as BugItem)"
+            >本地 AI 已解决</el-button>
+            <el-button
+              v-if="row.fixStatus !== 'FIXED' && row.fixStatus !== 'RESOLVED'"
+              link type="primary"
               @click="resolveBug(row as BugItem)"
             >标记已解决</el-button>
             <el-button link type="danger" @click="ignore(row as BugItem)">忽略</el-button>
@@ -192,6 +204,32 @@
         <h4>复现步骤</h4>
         <div v-if="current.steps" class="steps-html" v-html="current.steps" @click="onStepsClick"></div>
         <div v-else class="muted">暂无描述</div>
+        <div class="history-head">
+          <h4>历史记录</h4>
+          <el-button link type="primary" :loading="loadingHistory" @click="current && loadBugHistory(current.id, true)">
+            从禅道刷新
+          </el-button>
+        </div>
+        <el-timeline v-if="bugHistories.length" class="bug-history-timeline">
+          <el-timeline-item
+            v-for="h in bugHistories"
+            :key="h.actionId"
+            :timestamp="h.actionDate || ''"
+            placement="top"
+          >
+            <div class="history-item">
+              <span class="history-actor">{{ h.actor || '未知' }}</span>
+              <el-tag v-if="h.actionName" size="small" type="info">{{ h.actionName }}</el-tag>
+              <div v-if="h.descHtml" class="history-rich" v-html="h.descHtml"></div>
+              <div
+                v-if="h.comment && h.comment !== h.descHtml"
+                class="history-rich history-comment"
+                v-html="h.comment"
+              ></div>
+            </div>
+          </el-timeline-item>
+        </el-timeline>
+        <div v-else class="muted">暂无历史记录（同步缺陷时自动补拉，也可点击「从禅道刷新」）</div>
         <el-dialog v-model="imagePreview" title="截图预览" width="min(90vw, 1000px)" append-to-body>
           <img v-if="previewUrl" :src="previewUrl" style="width: 100%" />
         </el-dialog>
@@ -230,12 +268,12 @@
               @click="openChat(t.id, t.chatId)"
             >对话</el-button>
             <el-button
-              v-if="['REVIEWING', 'FAILED', 'PENDING'].includes(t.status)"
+              v-if="['REVIEWING', 'LOCAL_FIXED', 'FAILED', 'PENDING'].includes(t.status)"
               link type="warning"
               style="margin-left: 8px"
               :loading="reworkingTaskId === t.id"
               @click="openRework(t as FixTask)"
-            >重新修改</el-button>
+            >继续修复</el-button>
             <div v-if="t.acceptance" class="muted">验收：{{ t.acceptance }}</div>
           </el-timeline-item>
         </el-timeline>
@@ -295,6 +333,24 @@
       </template>
     </el-dialog>
 
+    <!-- 项目说明书：AI 执行时读取并遵守 -->
+    <el-dialog v-model="instructionsVisible" title="项目说明书 · AI 执行约束" width="560px">
+      <el-alert type="info" :closable="false" show-icon
+        title="AI 执行一键修复、继续修复与对话追问时都会读取并严格遵守此处内容，例如：不允许修改公共类、不允许直接修改数据库。" />
+      <el-input
+        v-model="instructionsDraft"
+        type="textarea"
+        :rows="8"
+        :disabled="!canManage"
+        placeholder="不允许修改公共类&#10;不允许直接修改数据库"
+        style="margin-top: 12px"
+      />
+      <template #footer>
+        <el-button @click="instructionsVisible = false">关闭</el-button>
+        <el-button v-if="canManage" type="primary" :loading="savingInstructions" @click="saveInstructions">保存说明书</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 批量修复确认弹窗 -->
     <el-dialog v-model="batchDialogVisible" title="批量修复" width="640px">
       <el-alert type="info" :closable="false" show-icon
@@ -303,7 +359,7 @@
         <div class="batch-selected-title">待修复缺陷（{{ selectedBugs.length }}）</div>
         <div class="batch-selected-list">
           <div v-for="bug in selectedBugs" :key="bug.id" class="batch-selected-item">
-            <span class="batch-bug-id">#{{ bug.id }}</span>
+            <span class="batch-bug-id">#{{ bug.sourceBugId ?? bug.id }}</span>
             <span class="batch-bug-title">{{ bug.title }}</span>
           </div>
         </div>
@@ -357,14 +413,14 @@
           :closable="false"
           show-icon
           :title="batchDetail.batch.currentBugTitle
-            ? `正在修复：#${batchDetail.batch.currentBugId} ${batchDetail.batch.currentBugTitle}`
+            ? `正在修复：#${batchDetail.batch.currentSourceBugId ?? batchDetail.batch.currentBugId} ${batchDetail.batch.currentBugTitle}`
             : '正在准备执行…'"
         />
         <div class="batch-items">
           <div v-for="item in batchDetail.items" :key="item.id" class="batch-item" :class="item.status.toLowerCase()">
             <div class="batch-item-head">
               <el-tag size="small" :type="itemStatusTag(item.status)" effect="plain">{{ itemStatusLabel(item.status) }}</el-tag>
-              <span class="batch-item-bug">#{{ item.bugId }} {{ item.bugTitle }}</span>
+              <span class="batch-item-bug">#{{ item.sourceBugId ?? item.bugId }} {{ item.bugTitle }}</span>
             </div>
             <div v-if="item.message" class="batch-item-msg">{{ item.message }}</div>
             <div v-if="item.changedFiles" class="batch-item-files">变更文件：{{ item.changedFiles }}</div>
@@ -482,7 +538,7 @@
           <div v-for="item in group.items" :key="item.id" class="batch-item" :class="item.status.toLowerCase()">
             <div class="batch-item-head">
               <el-tag size="small" :type="itemStatusTag(item.status)" effect="plain">{{ itemStatusLabel(item.status) }}</el-tag>
-              <span class="batch-item-bug">#{{ item.bugId }} {{ item.bugTitle }}</span>
+              <span class="batch-item-bug">#{{ item.sourceBugId ?? item.bugId }} {{ item.bugTitle }}</span>
             </div>
             <div v-if="item.message" class="batch-item-msg">{{ item.message }}</div>
             <div v-if="item.changedFiles" class="batch-item-files">变更文件：{{ item.changedFiles }}</div>
@@ -523,10 +579,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import {
-  getBugs, getBugStats, getBugTasks, getModules,
-  createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi, runSync,
+  getBugs, getBugStats, getBugTasks, getBugHistory, syncBugHistory, getModules,
+  createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi,
+  markLocalAiResolved as markLocalAiResolvedApi, runSync,
   batchFixBug, getBatchFix, cancelBatchFix,
-  createCodexDispatch, getCodexDispatch, getCodexTitleGroups, cancelCodexDispatch, executeCodexDispatch
+  createCodexDispatch, getCodexDispatch, getCodexTitleGroups, cancelCodexDispatch, executeCodexDispatch,
+  getModuleAiConfig, saveModuleAiConfig
 } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
@@ -534,7 +592,7 @@ import AiChatDrawer from '../../../components/AiChatDrawer.vue'
 import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import { userState } from '../../../store/user'
-import type { AutoFixResult, BatchFixResult, BugItem, BugStats, CodexDispatchItem, CodexDispatchResult, FixTask, ProjectModule } from '../../../types'
+import type { AutoFixResult, BatchFixResult, BugHistory, BugItem, BugStats, CodexDispatchItem, CodexDispatchResult, FixTask, ProjectModule } from '../../../types'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('bugs')
@@ -553,6 +611,8 @@ const imagePreview = ref(false)
 const previewUrl = ref('')
 const current = ref<BugItem | null>(null)
 const bugTasks = ref<FixTask[]>([])
+const bugHistories = ref<BugHistory[]>([])
+const loadingHistory = ref(false)
 const autoFixingId = ref<number | null>(null)
 const autoFixResult = ref<AutoFixResult | null>(null)
 const autoFixElapsed = ref(0)
@@ -562,6 +622,35 @@ const reworkTarget = ref<FixTask | null>(null)
 const reworkingTaskId = ref<number | null>(null)
 const reworkForm = reactive({ comment: '', acceptance: '' })
 const chatDrawerRef = ref<InstanceType<typeof AiChatDrawer> | null>(null)
+const instructionsVisible = ref(false)
+const instructionsDraft = ref('')
+const savingInstructions = ref(false)
+
+async function openInstructions() {
+  if (!currentModuleId.value) return
+  instructionsVisible.value = true
+  try {
+    const res = await getModuleAiConfig(currentModuleId.value)
+    instructionsDraft.value = res.data?.agentInstructions || ''
+  } catch {
+    instructionsDraft.value = ''
+  }
+}
+
+async function saveInstructions() {
+  if (!currentModuleId.value) return
+  savingInstructions.value = true
+  try {
+    await saveModuleAiConfig(currentModuleId.value, { agentInstructions: instructionsDraft.value.trim() })
+    ElMessage.success('项目说明书已保存，AI 执行时将严格遵守')
+    instructionsVisible.value = false
+  } catch (e: unknown) {
+    const err = e as { response?: { data?: { message?: string } }; message?: string }
+    ElMessage.error(err.response?.data?.message || err.message || '保存失败')
+  } finally {
+    savingInstructions.value = false
+  }
+}
 
 // ---- 批量修复 ----
 const selectedBugs = ref<BugItem[]>([])
@@ -827,6 +916,13 @@ function dispatchGroups(): Array<{ batchNo: number; moduleName: string; titleGro
   return Array.from(map.values()).sort((a, b) => a.batchNo - b.batchNo)
 }
 
+/** 与缺陷列表「编号」列保持同一口径：优先禅道编号 sourceBugId，其次本地主键 */
+function bugNo(id?: number | null): number | string {
+  if (id == null) return '-'
+  const found = [current.value, ...selectedBugs.value, ...bugs.value].find(b => b && b.id === id)
+  return found?.sourceBugId ?? id
+}
+
 function batchPercent(): number {
   const b = batchDetail.value?.batch
   if (!b || !b.total) return 0
@@ -856,9 +952,11 @@ const statuses = [
   { value: 'PENDING', label: '待处理' },
   { value: 'ASSIGNED', label: '已分派' },
   { value: 'FIXING', label: '修复中' },
-  { value: 'RESOLVED', label: '已解决' },
-  { value: 'REVIEWING', label: '待复核' },
-  { value: 'FIXED', label: '已完成' },
+  { value: 'RESOLVED', label: '已解决（本地）' },
+  { value: 'LOCAL_FIXED', label: '本地已修复' },
+  { value: 'REVIEWING', label: '本地已修复' },
+  { value: 'AI_RESOLVED', label: '本地 AI 已解决' },
+  { value: 'FIXED', label: '已修复（复核通过）' },
   { value: 'FAILED', label: '失败' },
   { value: 'IGNORED', label: '已忽略' }
 ]
@@ -923,7 +1021,8 @@ function sourceStatusType(s?: string): 'info' | 'primary' | 'success' | 'warning
 function statusType(s: string): 'info' | 'primary' | 'success' | 'warning' | 'danger' {
   const map: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {
     PENDING: 'info', ASSIGNED: 'warning', CREATED: 'info', FIXING: 'primary',
-    RESOLVED: 'primary', REVIEWING: 'warning', FIXED: 'success', FAILED: 'danger', IGNORED: 'info'
+    RESOLVED: 'primary', LOCAL_FIXED: 'success', REVIEWING: 'success', AI_RESOLVED: 'success',
+    FIXED: 'success', FAILED: 'danger', IGNORED: 'info'
   }
   return map[s] || 'info'
 }
@@ -959,7 +1058,13 @@ function filterByStatus(field: 'resolveStatus' | 'confirmStatus', value: string)
 
 async function resolveBug(bug: BugItem) {
   await resolveBugApi(bug.id)
-  ElMessage.success('已标记为已解决')
+  ElMessage.success('已标记为已解决（仅本地，不同步禅道）')
+  await load()
+}
+
+async function markLocalAiResolved(bug: BugItem) {
+  await markLocalAiResolvedApi(bug.id)
+  ElMessage.success('已标记为「本地 AI 已解决」（仅本地，不同步禅道）')
   await load()
 }
 
@@ -996,6 +1101,24 @@ async function openDetail(bug: BugItem) {
   detailVisible.value = true
   const res = await getBugTasks(bug.id)
   bugTasks.value = res.data || []
+  await loadBugHistory(bug.id, false)
+}
+
+/** 读取禅道操作历史缓存；force=true 时先向禅道补拉最新记录 */
+async function loadBugHistory(id: number, force = false) {
+  loadingHistory.value = true
+  try {
+    let list = (await getBugHistory(id)).data || []
+    if (force) {
+      list = (await syncBugHistory(id)).data || []
+    }
+    bugHistories.value = list
+    if (force) ElMessage.success('已从禅道刷新历史记录')
+  } catch {
+    bugHistories.value = []
+  } finally {
+    loadingHistory.value = false
+  }
 }
 
 /** 点击复现步骤里的截图时放大预览 */
@@ -1096,7 +1219,7 @@ async function submitRework() {
   }, 1000)
   try {
     const res = await reworkTask(sourceTaskId, {
-      comment: reworkForm.comment.trim() || '人工复核未通过，需重新修改',
+      comment: reworkForm.comment.trim() || '上一轮修复未通过，请沿用同一 AI 会话继续修正',
       acceptance: reworkForm.acceptance.split('\n').map(s => s.trim()).filter(Boolean)
     })
     autoFixResult.value = res.data
@@ -1479,6 +1602,19 @@ html.dark .stat-value {
   cursor: zoom-in;
   border: 1px solid #e2e8f0;
 }
+.steps-html :deep(strong), .steps-html :deep(b) { font-weight: 700; }
+.steps-html :deep(p) { margin: 3px 0; }
+.steps-html :deep(ul), .steps-html :deep(ol) { padding-left: 20px; margin: 4px 0; }
+.history-head { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; }
+.history-head h4 { margin: 0; }
+.bug-history-timeline { padding-left: 4px; }
+.history-item { font-size: 13px; line-height: 1.6; }
+.history-actor { font-weight: 600; margin-right: 8px; }
+.history-rich { margin-top: 4px; word-break: break-word; }
+.history-rich :deep(p) { margin: 2px 0; }
+.history-rich :deep(strong), .history-rich :deep(b) { font-weight: 700; }
+.history-rich :deep(img) { max-width: 100%; height: auto; border-radius: 4px; }
+.history-comment { color: #334155; }
 .muted { color: #94a3b8; font-size: 12px; }
 .status-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .drawer-actions { display: flex; gap: 8px; margin: 14px 0; }

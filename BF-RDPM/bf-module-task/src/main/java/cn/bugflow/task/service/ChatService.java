@@ -1,5 +1,8 @@
 package cn.bugflow.task.service;
 
+import cn.bugflow.bug.entity.Bug;
+import cn.bugflow.bug.mapper.BugMapper;
+import cn.bugflow.framework.auth.UserContext;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.ChatRequest;
 import cn.bugflow.task.dto.ChatResponse;
@@ -36,6 +39,8 @@ public class ChatService {
     private final TaskService taskService;
     private final CursorCliExecutor cursorCliExecutor;
     private final ObjectMapper objectMapper;
+    private final WorkspaceService workspaceService;
+    private final BugMapper bugMapper;
 
     public List<FixChatMessage> history(Long taskId) {
         requireTask(taskId);
@@ -44,7 +49,6 @@ public class ChatService {
                 .orderByAsc(FixChatMessage::getId));
     }
 
-    @Transactional
     public ChatResponse send(Long taskId, ChatRequest req) {
         FixTask task = requireTask(taskId);
         if (req == null || !StringUtils.hasText(req.getMessage())) {
@@ -53,13 +57,23 @@ public class ChatService {
         if (!cursorCliExecutor.isEnabled()) {
             throw new BizException(400, "AI 执行器未启用，请设置 CURSOR_ENABLED=true 并重启后端");
         }
-        String workspace = task.getWorkspace();
+        Long userId = UserContext.get() == null ? null : UserContext.get().getId();
+        Bug bug = bugMapper.selectById(task.getBugId());
+        Long moduleId = bug == null ? null : bug.getModuleId();
+        WorkspaceService.Resolved resolved = workspaceService.resolve(userId, moduleId, task.getWorkspace());
+        String workspace = resolved.getLocalPath();
         if (!StringUtils.hasText(workspace) || !Files.isDirectory(Path.of(workspace))) {
-            throw new BizException(400, "任务的本地工作副本目录不存在：" + workspace);
+            throw new BizException(400, "本机工作副本目录不存在：" + workspace);
+        }
+        // 以当前本机配置路径为准，保证追问始终在发起人的本地副本中执行
+        if (!workspace.equals(task.getWorkspace())) {
+            task.setWorkspace(workspace);
+            taskMapper.updateById(task);
         }
         String userMessage = req.getMessage().trim();
         save(taskId, "USER", userMessage, null, false, null, null);
-        log.info("对话追问 taskId={} chatId={} 内容={}", taskId, task.getChatId(), userMessage);
+        log.info("对话追问 taskId={} chatId={} 本机工作副本={} 内容={}",
+                taskId, task.getChatId(), workspace, userMessage);
 
         long started = System.currentTimeMillis();
         String output = cursorCliExecutor.chat(task, userMessage);

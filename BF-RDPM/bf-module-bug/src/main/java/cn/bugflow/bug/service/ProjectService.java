@@ -138,7 +138,31 @@ public class ProjectService {
         credential.setRepo(module.getRepo());
         credential.setDefaultBranch(module.getDefaultBranch());
         credential.setLocalPath(module.getLocalPath());
+        credential.setAgentInstructions(module.getAgentInstructions());
+        credential.setDefaultProvider(module.getDefaultProvider());
         return credential;
+    }
+
+    /** 保存项目级 AI 配置：Agent 说明书与默认 Provider，保存后下一轮执行即刻生效 */
+    @Transactional(rollbackFor = Exception.class)
+    public ProjectModule saveAiConfig(Long id, ProjectCredential req) {
+        assertCanManage(id);
+        ProjectModule module = moduleMapper.selectById(id);
+        if (module == null) {
+            throw new BizException(404, "项目不存在");
+        }
+        if (req != null) {
+            if (req.getAgentInstructions() != null) {
+                String instructions = req.getAgentInstructions().trim();
+                module.setAgentInstructions(instructions.isEmpty() ? null : instructions);
+            }
+            if (req.getDefaultProvider() != null) {
+                String provider = req.getDefaultProvider().trim();
+                module.setDefaultProvider(provider.isEmpty() ? null : provider);
+            }
+        }
+        moduleMapper.updateById(module);
+        return withoutPassword(module);
     }
 
     /** 测试项目配置的本地 Git 工作副本是否可连接，不修改任何代码 */
