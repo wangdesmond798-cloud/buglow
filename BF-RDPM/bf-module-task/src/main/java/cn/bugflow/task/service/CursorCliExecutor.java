@@ -1,12 +1,15 @@
 package cn.bugflow.task.service;
 
 import cn.bugflow.bug.entity.Bug;
+import cn.bugflow.bug.entity.BugHistory;
 import cn.bugflow.bug.entity.ProjectModule;
+import cn.bugflow.bug.mapper.BugHistoryMapper;
 import cn.bugflow.bug.mapper.BugMapper;
 import cn.bugflow.bug.mapper.ProjectModuleMapper;
 import cn.bugflow.bug.service.SharedImageService;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.entity.FixTask;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -42,9 +45,13 @@ public class CursorCliExecutor {
     /** 与 ZentaoImageService / FileController 保持同一本机截图目录 */
     private static final Pattern STEP_IMAGE = Pattern.compile("/api/files/zentao/([A-Za-z0-9._-]+)");
 
+    private static final int MAX_HISTORY_ITEMS = 40;
+    private static final int MAX_HISTORY_CHARS = 8000;
+
     private final AiProviderService providerService;
     private final ProjectModuleMapper moduleMapper;
     private final BugMapper bugMapper;
+    private final BugHistoryMapper bugHistoryMapper;
     private final SharedImageService sharedImageService;
 
     public boolean isEnabled() {
@@ -74,14 +81,15 @@ public class CursorCliExecutor {
                 : "";
         long displayBugId = bug.getSourceBugId() != null ? bug.getSourceBugId() : bug.getId();
         return String.format(
-                "修复缺陷 #%d（%s）。%s复现步骤：%s。验收标准：%s。" +
+                "修复缺陷 #%d（%s）。%s复现步骤：%s。%s验收标准：%s。" +
                         "请直接在当前本地工作区目录中修改代码并运行项目测试。" +
                         "%s" +
                         "严格约束：禁止执行 git commit、git push、git pull、git fetch 以及任何 Git 操作；" +
                         "只修改本地工作区文件，验证与提交上传一律由用户手动完成。" +
                         "反馈要求：全程用中文，简明扼要；按「修改」「变更文件」「验证建议」三段组织，" +
                         "只列关键要点，不要复述需求原文、不要贴大段代码、不要输出思考过程，总长度控制在 1200 字以内。",
-                displayBugId, bug.getTitle(), reworkHint, stepsForPrompt(bug.getSteps()), acceptance,
+                displayBugId, bug.getTitle(), reworkHint, stepsForPrompt(bug.getSteps()),
+                historyBlock(bug.getSourceBugId()), acceptance,
                 instructionsBlock(bug.getModuleId()));
     }
 
@@ -135,6 +143,88 @@ public class CursorCliExecutor {
                 : "\n相关缺陷截图（如需对照请先读取）：" + String.join("；", readable) + "\n";
     }
 
+    /**
+     * 禅道操作历史（时间、操作人、动作、备注、历史截图）：
+     * 从共享库落地历史截图到当前电脑并给出绝对路径，保证跨成员本机都能被 Cursor 读取。
+     */
+    private String historyBlock(Long sourceBugId) {
+        if (sourceBugId == null) return "";
+        List<BugHistory> rows;
+        try {
+            rows = bugHistoryMapper.selectList(Wrappers.<BugHistory>lambdaQuery()
+                    .eq(BugHistory::getSourceBugId, sourceBugId)
+                    .orderByAsc(BugHistory::getActionDate)
+                    .orderByAsc(BugHistory::getActionId)
+                    .last("LIMIT " + MAX_HISTORY_ITEMS));
+        } catch (Exception e) {
+            log.debug("读取禅道操作历史失败 sourceBugId={}: {}", sourceBugId, e.getMessage());
+            return "";
+        }
+        if (rows.isEmpty()) return "";
+        Set<String> readableImages = new LinkedHashSet<>();
+        StringBuilder sb = new StringBuilder("\n禅道操作历史（按时间顺序，含备注与历史截图）：\n");
+        int used = 0;
+        for (BugHistory h : rows) {
+            String desc = localizeForCursor(h.getDescHtml(), readableImages);
+            String comment = localizeForCursor(h.getComment(), readableImages);
+            String note = mergeNote(desc, comment);
+            String line = String.format("- %s %s %s：%s",
+                    h.getActionDate() == null ? "" : h.getActionDate().toString(),
+                    StringUtils.hasText(h.getActor()) ? h.getActor() : "未知",
+                    StringUtils.hasText(h.getActionName()) ? h.getActionName() : "操作",
+                    note);
+            if (used + line.length() > MAX_HISTORY_CHARS) {
+                sb.append("- ...（历史记录过长，已截断）\n");
+                break;
+            }
+            sb.append(line).append('\n');
+            used += line.length();
+        }
+        if (!readableImages.isEmpty()) {
+            sb.append("历史截图绝对路径（请先读取这些图片，再结合历史备注修改代码）：")
+                    .append(String.join("；", readableImages)).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** 把历史富文本里的图片地址换成当前电脑绝对路径，并记录可读截图 */
+    private String localizeForCursor(String html, Set<String> readable) {
+        if (!StringUtils.hasText(html)) return "";
+        Matcher matcher = STEP_IMAGE.matcher(html);
+        StringBuffer out = new StringBuffer();
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            Path file = sharedImageService.ensureLocal(name);
+            if (file != null) {
+                String abs = file.toAbsolutePath().normalize().toString().replace('\\', '/');
+                readable.add(abs);
+                matcher.appendReplacement(out, Matcher.quoteReplacement(abs));
+            } else {
+                matcher.appendReplacement(out, Matcher.quoteReplacement("[缺失截图 " + name + "]"));
+            }
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    /** 历史描述与备注去标签、合并去重 */
+    private String mergeNote(String desc, String comment) {
+        String a = plainText(desc);
+        String b = plainText(comment);
+        if (a.isEmpty()) return b;
+        if (b.isEmpty() || a.equals(b)) return a;
+        return a + "；备注：" + b;
+    }
+
+    private String plainText(String html) {
+        if (!StringUtils.hasText(html)) return "";
+        return html.replaceAll("(?is)<br\\s*/?>", " ")
+                .replaceAll("(?s)<[^>]+>", "")
+                .replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replaceAll("\\s+", " ").trim();
+    }
+
     /** 对话追问：把用户本轮输入直接发给 Cursor，在当前会话上下文中继续修改 */
     public String chat(FixTask task, String userMessage) {
         if (!isEnabled()) {
@@ -147,6 +237,7 @@ public class CursorCliExecutor {
         }
         String prompt = userMessage + "\n\n严格约束：只在当前本地工作区修改代码，禁止执行 git commit、git push、git pull、git fetch 以及任何 Git 操作；验证与提交上传一律由用户手动完成。"
                 + imagesHint(bug)
+                + historyBlock(bug == null ? null : bug.getSourceBugId())
                 + instructionsBlock(moduleId)
                 + "反馈要求：全程用中文，简明扼要；按「修改」「变更文件」「验证建议」三段组织，只列关键要点，不要复述需求原文、不要贴大段代码、不要输出思考过程，总长度控制在 1200 字以内。";
         String targetWorkspace = task.getWorkspace() == null || task.getWorkspace().isBlank()
