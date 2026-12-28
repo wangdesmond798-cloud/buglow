@@ -88,11 +88,11 @@ function openProject(card: ProjectCard) {
 }
 
 function openBugs(card: ProjectCard) {
-  void router.push({ path: '/bugs', query: { moduleId: String(card.id) } })
+  void router.push({ path: '/bugs', query: { moduleId: String(card.id), moduleName: card.name } })
 }
 
 function openRequirements(card: ProjectCard) {
-  void router.push({ path: '/requirements', query: { moduleId: String(card.id) } })
+  void router.push({ path: '/requirements', query: { moduleId: String(card.id), moduleName: card.name } })
 }
 
 async function sync() {

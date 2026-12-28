@@ -64,8 +64,20 @@
           </el-dropdown>
         </div>
       </el-header>
+      <TagsView
+        :tabs="tabs"
+        :active="route.fullPath"
+        @select="onTabSelect"
+        @close="onTabClose"
+        @close-others="onTabCloseOthers"
+        @close-all="onTabCloseAll"
+      />
       <el-main class="app-main">
-        <router-view />
+        <router-view v-slot="{ Component, route: viewRoute }">
+          <keep-alive :include="cachedNames">
+            <component :is="Component" :key="viewRoute.fullPath" />
+          </keep-alive>
+        </router-view>
       </el-main>
     </el-container>
   </el-container>
@@ -75,11 +87,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationNormalized, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Bell, Brush, Close, Fold, Moon, Sunny, User } from '@element-plus/icons-vue'
 import { logout, unreadNotifyCount } from '../api'
 import MenuTree from '../components/MenuTree.vue'
+import TagsView from '../components/TagsView.vue'
 import ThemeQuickDrawer from '../components/ThemeQuickDrawer.vue'
 import { clearMenus, loadMenus, menuState } from '../store/menu'
 import { themeState, toggleLightDark } from '../store/theme'
@@ -116,6 +129,72 @@ function onNavClick() {
 }
 // 路由切换后收起抽屉，避免遮挡新页面
 watch(() => route.path, () => { mobileNavOpen.value = false })
+
+// 页签与页面缓存：按完整路由（含查询参数）缓存组件实例，
+// 切到别的菜单再回来不会重建页面，列表勾选、筛选、弹窗等状态保持不变。
+interface TagTab {
+  fullPath: string
+  title: string
+  name: string | null
+}
+const tabs = ref<TagTab[]>([])
+const MAX_TABS = 30
+
+function componentNameOf(path: string): string | null {
+  const matched = router.getRoutes().find(r => r.path === path)
+  const comp = matched?.components?.default as { name?: string; __name?: string } | undefined
+  return comp?.name || comp?.__name || null
+}
+
+function tabTitleOf(to: RouteLocationNormalized | RouteLocationNormalizedLoaded): string {
+  const base = String(to.meta?.title || '页面')
+  const moduleName = to.query?.moduleName
+  if (typeof moduleName === 'string' && moduleName.trim()) return `${base} · ${moduleName.trim()}`
+  const moduleId = to.query?.moduleId
+  if (moduleId) return `${base} · 项目 ${moduleId}`
+  return base
+}
+
+function addTab(to: RouteLocationNormalized | RouteLocationNormalizedLoaded) {
+  const fullPath = to.fullPath || to.path
+  if (tabs.value.some(t => t.fullPath === fullPath)) return
+  tabs.value.push({
+    fullPath,
+    title: tabTitleOf(to),
+    name: componentNameOf(to.path)
+  })
+  if (tabs.value.length > MAX_TABS) tabs.value.shift()
+}
+
+watch(() => route.fullPath, () => addTab(route), { immediate: true })
+
+const cachedNames = computed(() =>
+  Array.from(new Set(tabs.value.map(t => t.name).filter((n): n is string => !!n)))
+)
+
+function onTabSelect(fullPath: string) {
+  if (fullPath !== route.fullPath) void router.push(fullPath)
+}
+
+function onTabClose(fullPath: string) {
+  const idx = tabs.value.findIndex(t => t.fullPath === fullPath)
+  if (idx < 0) return
+  tabs.value.splice(idx, 1)
+  if (fullPath === route.fullPath) {
+    const next = tabs.value[idx] || tabs.value[idx - 1]
+    void router.push(next ? next.fullPath : '/projects')
+  }
+}
+
+function onTabCloseOthers(fullPath: string) {
+  tabs.value = tabs.value.filter(t => t.fullPath === fullPath)
+  if (fullPath !== route.fullPath) void router.push(fullPath)
+}
+
+function onTabCloseAll() {
+  tabs.value = []
+  if (route.path !== '/projects') void router.push('/projects')
+}
 
 const settingsMenu: SysMenu = {
   id: -1,
@@ -216,6 +295,7 @@ async function onCommand(command: string) {
   }
   clearAuth()
   clearMenus()
+  tabs.value = []
   ElMessage.success('已退出登录')
   await router.replace('/login')
 }
