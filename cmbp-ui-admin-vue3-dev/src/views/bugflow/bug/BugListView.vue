@@ -1579,15 +1579,17 @@ html.dark .stat-value {
 }
 .steps {
   white-space: pre-wrap;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--bf-card-bg);
+  border: 1px solid var(--bf-border);
+  color: var(--bf-text);
   border-radius: 6px;
   padding: 12px;
   line-height: 1.7;
 }
 .steps-html {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--bf-card-bg);
+  border: 1px solid var(--bf-border);
+  color: var(--bf-text);
   border-radius: 6px;
   padding: 12px;
   line-height: 1.7;
@@ -1600,7 +1602,8 @@ html.dark .stat-value {
   border-radius: 4px;
   margin: 8px 0;
   cursor: zoom-in;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--bf-border);
+  background: var(--bf-card-bg);
 }
 .steps-html :deep(strong), .steps-html :deep(b) { font-weight: 700; }
 .steps-html :deep(p) { margin: 3px 0; }
@@ -1610,12 +1613,12 @@ html.dark .stat-value {
 .bug-history-timeline { padding-left: 4px; }
 .history-item { font-size: 13px; line-height: 1.6; }
 .history-actor { font-weight: 600; margin-right: 8px; }
-.history-rich { margin-top: 4px; word-break: break-word; }
+.history-rich { margin-top: 4px; word-break: break-word; color: var(--bf-text); }
 .history-rich :deep(p) { margin: 2px 0; }
 .history-rich :deep(strong), .history-rich :deep(b) { font-weight: 700; }
-.history-rich :deep(img) { max-width: 100%; height: auto; border-radius: 4px; }
-.history-comment { color: #334155; }
-.muted { color: #94a3b8; font-size: 12px; }
+.history-rich :deep(img) { max-width: 100%; height: auto; border-radius: 4px; border: 1px solid var(--bf-border); }
+.history-comment { color: var(--bf-text); }
+.muted { color: var(--bf-muted); font-size: 12px; }
 .status-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .drawer-actions { display: flex; gap: 8px; margin: 14px 0; }
 /* 操作列：按钮紧凑单行，避免「一键修复」等被拆行；两列对齐更省宽 */

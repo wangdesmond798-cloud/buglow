@@ -94,6 +94,14 @@ public class BugHistoryService {
     private List<Map<String, Object>> extractActions(Map<String, Object> view) {
         if (view == null) return List.of();
         Object data = view.get("data");
+        // 兼容禅道把 data 二次编码为 JSON 字符串的老版 session 响应
+        if (data instanceof String text && !text.isBlank()) {
+            try {
+                data = objectMapper.readValue(text, Object.class);
+            } catch (Exception ignored) {
+                // 保持原值，后续按普通字段兜底
+            }
+        }
         Map<String, Object> root = data instanceof Map<?, ?> d ? (Map<String, Object>) d : view;
         Object actions = firstNonNull(root.get("actions"), root.get("action"),
                 nestedActions(root.get("bug")), nestedActions(view.get("bug")));

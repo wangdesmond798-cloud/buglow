@@ -24,9 +24,9 @@ import java.util.regex.Pattern;
 @Service
 public class ZentaoImageService {
 
-    /** 禅道图片文件 ID：{12345.png} / file-read-12345.png / api.php/v1/files/12345 */
+    /** 禅道图片文件 ID：{12345.png} / file-read-12345.png / api.php/v1/files/12345 / /api/files/zentao/zentao-12345.png */
     private static final Pattern FILE_ID = Pattern.compile(
-            "(?:\\{(\\d+)\\.\\w+\\})|(?:file-read-(\\d+)\\.)|(?:files/(\\d+))");
+            "(?:\\{(\\d+)\\.\\w+\\})|(?:file-read-(\\d+)\\.)|(?:files/(\\d+))|(?:zentao-(\\d+)\\.)");
 
     private final ZentaoClient zentaoClient;
 
@@ -49,7 +49,7 @@ public class ZentaoImageService {
         Set<String> fileIds = new LinkedHashSet<>();
         Matcher matcher = FILE_ID.matcher(html);
         while (matcher.find()) {
-            String fileId = firstNonBlank(matcher.group(1), matcher.group(2), matcher.group(3));
+            String fileId = firstNonBlank(matcher.group(1), matcher.group(2), matcher.group(3), matcher.group(4));
             if (fileId != null) {
                 fileIds.add(fileId);
             }
@@ -96,6 +96,7 @@ public class ZentaoImageService {
     /** 把同一 fileId 的 {id.ext} / file-read-id.ext / files/id 三种引用统一替换为本地 URL */
     private String replaceAllFileRefs(String html, String fileId, String localUrl) {
         String result = html;
+        result = result.replaceAll("/api/files/zentao/zentao-" + fileId + "\\.\\w+", localUrl);
         result = result.replaceAll("\\{" + fileId + "\\.\\w+\\}", localUrl);
         result = result.replaceAll("file-read-" + fileId + "\\.\\w+", localUrl);
         result = result.replaceAll("(?:/api\\.php/v1/)?files/" + fileId + "(?![\\d])", localUrl);

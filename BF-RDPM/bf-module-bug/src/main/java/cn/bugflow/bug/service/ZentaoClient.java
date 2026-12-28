@@ -2,6 +2,7 @@ package cn.bugflow.bug.service;
 
 import cn.bugflow.bug.dto.ZentaoConnection;
 import cn.bugflow.framework.common.BizException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -41,6 +42,11 @@ public class ZentaoClient {
     private final ConcurrentMap<String, SessionEntry> sessionCache = new ConcurrentHashMap<>();
     /** RestClient 内置连接池，按 baseUrl 复用，避免每次新建导致连接反复握手 */
     private final ConcurrentMap<String, RestClient> clientCache = new ConcurrentHashMap<>();
+    private final ObjectMapper objectMapper;
+
+    public ZentaoClient(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
 
     /** 全局默认连接，供未单独配置凭证的项目使用 */
     public ZentaoConnection defaultConnection() {
@@ -191,9 +197,9 @@ public class ZentaoClient {
         try {
             String sid = sessionQuery(conn);
             String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
-            Map<String, Object> resp = getJson(client(conn), base + "/bug-view-" + bugId + ".json?" + sid);
+            Map<String, Object> resp = unwrapData(getJson(client(conn), base + "/bug-view-" + bugId + ".json?" + sid));
             if (resp == null || !"success".equalsIgnoreCase(String.valueOf(resp.get("status")))) {
-                resp = getJson(client(conn), base + "/index.php?m=bug&f=view&id=" + bugId + "&t=json&" + sid);
+                resp = unwrapData(getJson(client(conn), base + "/index.php?m=bug&f=view&id=" + bugId + "&t=json&" + sid));
             }
             return resp;
         } catch (Exception e) {
@@ -213,8 +219,7 @@ public class ZentaoClient {
         String base = conn.getBaseUrl().trim().replaceAll("/+$", "");
         RestClient client = client(conn);
         Map<String, Object> resp = getJson(client, base + "/api-getsessionid.json");
-        Map<String, Object> data = resp == null || !(resp.get("data") instanceof Map<?, ?> d)
-                ? null : (Map<String, Object>) d;
+        Map<String, Object> data = resp == null ? null : asMap(resp.get("data"));
         if (data == null || data.get("sessionID") == null) {
             throw new BizException("禅道 sessionID 获取失败，请检查问题记录地址是否正确");
         }
@@ -242,6 +247,29 @@ public class ZentaoClient {
         }
         sessionCache.put(key, new SessionEntry(sidQuery, System.currentTimeMillis() + 20 * 60 * 1000L));
         return sidQuery;
+    }
+
+    /** 禅道老版 session JSON 的 data 常为二次编码的 JSON 字符串，兼容 Map 与字符串两种形态 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> asMap(Object value) {
+        if (value instanceof Map<?, ?> map) return (Map<String, Object>) map;
+        if (value instanceof String text && !text.isBlank()) {
+            try {
+                Object parsed = objectMapper.readValue(text, Object.class);
+                if (parsed instanceof Map<?, ?> map) return (Map<String, Object>) map;
+            } catch (Exception e) {
+                log.warn("禅道 JSON 字符串解析失败: {}", e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /** 把响应中的 data 字段解包为 Map，便于上层统一读取 actions */
+    private Map<String, Object> unwrapData(Map<String, Object> resp) {
+        if (resp == null) return null;
+        Map<String, Object> data = asMap(resp.get("data"));
+        if (data != null) resp.put("data", data);
+        return resp;
     }
 
     @SuppressWarnings("unchecked")
