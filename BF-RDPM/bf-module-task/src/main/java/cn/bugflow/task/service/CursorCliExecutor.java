@@ -9,6 +9,7 @@ import cn.bugflow.task.entity.FixTask;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -18,8 +19,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Cursor 无头执行器：优先读取 AI Provider 控制台保存的热配置（含 autoRetryMax / 模型 / bridge 脚本），
@@ -34,9 +39,15 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class CursorCliExecutor {
 
+    /** 与 ZentaoImageService / FileController 保持同一本机截图目录 */
+    private static final Pattern STEP_IMAGE = Pattern.compile("/api/files/zentao/([A-Za-z0-9._-]+)");
+
     private final AiProviderService providerService;
     private final ProjectModuleMapper moduleMapper;
     private final BugMapper bugMapper;
+
+    @Value("${bugflow.upload-dir:${user.dir}/uploads/zentao}")
+    private String uploadDir;
 
     public boolean isEnabled() {
         return providerService.isEnabled("cursor");
@@ -72,8 +83,33 @@ public class CursorCliExecutor {
                         "只修改本地工作区文件，验证与提交上传一律由用户手动完成。" +
                         "反馈要求：全程用中文，简明扼要；按「修改」「变更文件」「验证建议」三段组织，" +
                         "只列关键要点，不要复述需求原文、不要贴大段代码、不要输出思考过程，总长度控制在 1200 字以内。",
-                displayBugId, bug.getTitle(), reworkHint, bug.getSteps(), acceptance,
+                displayBugId, bug.getTitle(), reworkHint, stepsForPrompt(bug.getSteps()), acceptance,
                 instructionsBlock(bug.getModuleId()));
+    }
+
+    /** 把前端相对图片地址换成 Cursor 可直接读取的本机绝对路径，并提示先读图再改代码 */
+    private String stepsForPrompt(String steps) {
+        if (!StringUtils.hasText(steps)) return "";
+        String dir = uploadDir == null || uploadDir.isBlank() ? "uploads/zentao" : uploadDir;
+        Path base = Path.of(dir).toAbsolutePath().normalize();
+        Matcher matcher = STEP_IMAGE.matcher(steps);
+        StringBuffer out = new StringBuffer();
+        Set<String> readable = new LinkedHashSet<>();
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            Path file = base.resolve(name).normalize();
+            boolean exists = Files.isRegularFile(file);
+            String abs = file.toString().replace('\\', '/');
+            if (exists) readable.add(abs);
+            matcher.appendReplacement(out, Matcher.quoteReplacement(
+                    exists ? abs : abs + "（本地截图缺失，无法查看）"));
+        }
+        matcher.appendTail(out);
+        if (!readable.isEmpty()) {
+            out.append("\n本机截图绝对路径（请先用文件读取工具查看这些图片，再按图修改代码）：")
+                    .append(String.join("；", readable));
+        }
+        return out.toString();
     }
 
     /** 对话追问：把用户本轮输入直接发给 Cursor，在当前会话上下文中继续修改 */
