@@ -94,7 +94,7 @@ import { logout, unreadNotifyCount } from '../api'
 import MenuTree from '../components/MenuTree.vue'
 import TagsView from '../components/TagsView.vue'
 import ThemeQuickDrawer from '../components/ThemeQuickDrawer.vue'
-import { clearMenus, loadMenus, menuState } from '../store/menu'
+import { clearMenus, hasMenuPath, loadMenus, menuState } from '../store/menu'
 import { themeState, toggleLightDark } from '../store/theme'
 import { clearAuth, getToken, userState } from '../store/user'
 import type { SysMenu } from '../types'
@@ -208,6 +208,9 @@ const settingsMenu: SysMenu = {
   enabled: 1
 }
 
+const dashboardMenu: SysMenu = { id: -2, parentId: 0, name: '工作台概览', type: 'M', path: '/dashboard', icon: 'DataBoard', sort: 0, visible: 1, enabled: 1 }
+const guideMenu: SysMenu = { id: -3, parentId: 0, name: '使用说明', type: 'M', path: '/guide', icon: 'Guide', sort: 99, visible: 1, enabled: 1 }
+
 const staticMenus: SysMenu[] = [
   {
     id: 1, parentId: 0, name: '缺陷管理', type: 'D', path: '/bugs', icon: 'List', sort: 1, visible: 1, enabled: 1,
@@ -254,6 +257,9 @@ const navMenus = computed<SysMenu[]>(() => {
   if (userState.user?.role === 'admin' && !menus.some(item => item.path === '/settings')) {
     menus = [...menus, settingsMenu].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
   }
+  // 概览和使用说明对所有登录用户开放，不依赖数据库菜单；后台已配置同路径菜单时以后台为准
+  if (!hasMenuPath(menus, '/dashboard')) menus = [dashboardMenu, ...menus]
+  if (!hasMenuPath(menus, '/guide')) menus = [...menus, guideMenu]
   return menus
 })
 

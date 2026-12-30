@@ -42,9 +42,10 @@ import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 /**
- * Codex 按模块分批派单服务。
- * - Codex（只读）按模块决定分批顺序与理由；
- * - 派单计划由单线程队列串行驱动 Cursor 执行，同一时刻只修一个缺陷，避免本地工作副本并发写冲突；
+ * Orca 统筹分批派单服务。
+ * - Codex 决策者（只读）按模块/标题决定分批顺序与理由；
+ * - 派单计划由单线程队列串行驱动每条缺陷进入 Orca 统筹链路（隔离工作树 + 动态选定执行 Agent），
+ *   同一时刻只修一个缺陷，避免并发写冲突；
  * - 支持手动按钮与定时任务两种触发，以及仅生成计划不立即执行。
  */
 @Slf4j
@@ -54,10 +55,10 @@ public class CodexDispatchService {
 
     /** 仅真正占用本地工作副本的状态才算「进行中」；LOCAL_FIXED 是已完成的本地修复终态，不阻塞再次派单 */
     private static final Set<String> ACTIVE_TASK_STATUS = Set.of("CREATED", "ASSIGNED", "FIXING");
-    private static final Set<String> DONE_BUG_STATUS = Set.of("FIXED", "IGNORED", "AI_RESOLVED");
+    private static final Set<String> DONE_BUG_STATUS = Set.of("FIXED", "IGNORED", "AI_RESOLVED", "RESOLVED");
     private static final DateTimeFormatter NAME_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
-    /** 单线程串行执行器：全系统同一时刻只有一个派单计划在驱动 Cursor */
+    /** 单线程串行执行器：全系统同一时刻只有一个派单计划在驱动 Orca 统筹修复 */
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "bugflow-codex-dispatch");
         t.setDaemon(true);
@@ -73,17 +74,49 @@ public class CodexDispatchService {
     private final CodexDispatchExecutor codexDispatchExecutor;
     private final AutoFixService autoFixService;
     private final TaskService taskService;
-    private final CursorCliExecutor cursorCliExecutor;
+    private final AiExecutorRouter executorRouter;
     private final WorkspaceService workspaceService;
+    private final RunJournal journal;
 
-    /** 创建派单计划；autoExecute=true 时后台串行交给 Cursor 执行 */
+    private void submitPlan(Long planId, String key, String acceptance, Long userId) {
+        journal.add(RunJournal.PLAN, planId, key);
+        executor.submit(() -> {
+            try {
+                runPlan(planId, acceptance, userId);
+                journal.remove(RunJournal.PLAN, planId);
+            } catch (Exception e) {
+                log.error("派单计划异常中止 planId={}", planId, e);
+            }
+        });
+    }
+
+    private static String journalKey(CodexDispatchPlan plan) {
+        return plan.getUserId() + ":" + plan.getName();
+    }
+
+    /** 回收因本机后端退出而中断的派单计划；未执行项保留，可手动继续 */
+    public void recoverInterrupted(Long planId, String key) {
+        CodexDispatchPlan plan = planMapper.selectById(planId);
+        if (plan == null || !journalKey(plan).equals(key) || !"RUNNING".equals(plan.getStatus())) {
+            return;
+        }
+        itemMapper.update(null, Wrappers.<CodexDispatchItem>lambdaUpdate()
+                .eq(CodexDispatchItem::getPlanId, planId)
+                .eq(CodexDispatchItem::getStatus, "RUNNING")
+                .set(CodexDispatchItem::getStatus, "FAILED")
+                .set(CodexDispatchItem::getMessage, "本机后端退出，执行中断")
+                .set(CodexDispatchItem::getFinishedAt, LocalDateTime.now()));
+        finishPlan(planId);
+    }
+
+    /** 创建派单计划；autoExecute=true 时后台串行交给 Orca 统筹执行 */
     @Transactional
     public CodexDispatchResult create(CodexDispatchRequest req) {
         CodexDispatchRequest request = req == null ? new CodexDispatchRequest() : req;
         Long userId = request.getUserId() != null ? request.getUserId()
                 : (UserContext.get() == null ? null : UserContext.get().getId());
-        if (!cursorCliExecutor.isEnabled()) {
-            throw new BizException(400, "Cursor 执行器未启用，请设置 CURSOR_ENABLED=true 并重启后端");
+        if (!executorRouter.anyEnabled()) {
+            throw new BizException(400, "AI 执行器未启用，请在「系统管理 → AI Provider」启用 cursor 或 orca");
         }
         boolean autoExecute = request.getAutoExecute() == null || request.getAutoExecute();
         String acceptance = StringUtils.hasText(request.getAcceptance()) ? request.getAcceptance().trim() : "";
@@ -156,15 +189,16 @@ public class CodexDispatchService {
             // 等事务提交后再启动后台执行，避免读不到刚落库的计划与明细
             Long planId = plan.getId();
             String acceptanceCopy = acceptance;
+            String key = journalKey(plan);
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
-                        executor.submit(() -> runPlan(planId, acceptanceCopy, userId));
+                        submitPlan(planId, key, acceptanceCopy, userId);
                     }
                 });
             } else {
-                executor.submit(() -> runPlan(planId, acceptanceCopy, userId));
+                submitPlan(planId, key, acceptanceCopy, userId);
             }
         }
         return detail(plan.getId());
@@ -188,7 +222,7 @@ public class CodexDispatchService {
         plan.setFinishedAt(null);
         planMapper.updateById(plan);
         cancelled.remove(planId);
-        executor.submit(() -> runPlan(planId, acceptance == null ? "" : acceptance.trim(), userId));
+        submitPlan(planId, journalKey(plan), acceptance == null ? "" : acceptance.trim(), userId);
         return detail(planId);
     }
 
@@ -258,6 +292,15 @@ public class CodexDispatchService {
                 itemMapper.updateById(item);
                 continue;
             }
+            String blocked = FixGate.blockReason(bugMapper.selectById(item.getBugId()));
+            if (blocked != null) {
+                item.setStatus("SKIPPED");
+                item.setMessage(blocked);
+                item.setFinishedAt(LocalDateTime.now());
+                itemMapper.updateById(item);
+                refreshCounters(planId);
+                continue;
+            }
             item.setStatus("RUNNING");
             item.setMessage("第 " + item.getBatchNo() + " 批 · 正在由 Cursor 修改本地工作副本");
             itemMapper.updateById(item);
@@ -273,7 +316,7 @@ public class CodexDispatchService {
                     refreshCounters(planId);
                     continue;
                 }
-                result = autoFixService.autoFix(item.getBugId(), acceptanceList, userId);
+                result = autoFixService.autoFix(item.getBugId(), acceptanceList, userId, () -> isCancelled(planId));
                 if (result != null) {
                     item.setTaskId(result.getTask() == null ? null : result.getTask().getId());
                     item.setChatId(result.getChatId());
@@ -283,8 +326,8 @@ public class CodexDispatchService {
                             || Boolean.TRUE.equals(result.getTestPassed());
                     item.setStatus(ok ? "SUCCESS" : "FAILED");
                 } else {
-                    item.setStatus("FAILED");
-                    item.setMessage("未返回执行结果");
+                    item.setStatus("CANCELLED");
+                    item.setMessage("派单计划已取消");
                 }
             } catch (Exception e) {
                 item.setStatus("FAILED");
@@ -298,6 +341,10 @@ public class CodexDispatchService {
             item.setFinishedAt(LocalDateTime.now());
             itemMapper.updateById(item);
             refreshCounters(planId);
+            if (result != null && Boolean.TRUE.equals(result.getQuotaExhausted())) {
+                // 额度用尽时暂停，剩余项保留为待执行
+                break;
+            }
         }
         finishPlan(planId);
     }

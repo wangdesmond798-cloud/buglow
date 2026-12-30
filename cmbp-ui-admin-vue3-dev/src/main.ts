@@ -7,7 +7,12 @@ import App from './App.vue'
 import router from './router'
 import './styles/main.css'
 
+import { reportApiError } from './api/http'
+
 const app = createApp(App)
+app.config.errorHandler = err => {
+  if (!reportApiError(err)) console.error(err)
+}
 for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
   app.component(key, component as never)
 }

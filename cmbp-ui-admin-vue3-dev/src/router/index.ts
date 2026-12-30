@@ -3,6 +3,8 @@ import MainLayout from '../layout/Layout.vue'
 import LoginView from '../views/login/LoginView.vue'
 import BugListView from '../views/bugflow/bug/BugListView.vue'
 import ProjectView from '../views/bugflow/bug/ProjectView.vue'
+import DashboardView from '../views/bugflow/dashboard/DashboardView.vue'
+import GuideView from '../views/bugflow/guide/GuideView.vue'
 import RequirementView from '../views/bugflow/requirement/RequirementView.vue'
 import TaskView from '../views/bugflow/task/TaskView.vue'
 import SettingsView from '../views/bugflow/settings/SettingsView.vue'
@@ -30,6 +32,8 @@ const router = createRouter({
       component: MainLayout,
       children: [
         { path: '', redirect: '/projects' },
+        { path: 'dashboard', component: DashboardView, name: 'dashboard', meta: { title: '工作台概览' } },
+        { path: 'guide', component: GuideView, name: 'guide', meta: { title: '使用说明' } },
         { path: 'projects', component: ProjectView, name: 'projects', meta: { title: '我的项目' } },
         { path: 'bugs', component: BugListView, name: 'bugs', meta: { title: '缺陷清单' } },
         { path: 'requirements', component: RequirementView, name: 'requirements', meta: { title: '需求清单' } },

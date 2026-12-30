@@ -2,6 +2,7 @@ target/
 node_modules/
 dist/
 dist-prod/
+storybook-static/
 *.log
 .idea/
 .vscode/
@@ -17,3 +18,10 @@ BF-RDPM/uploads/
 # 系统临时文件
 .DS_Store
 Thumbs.db
+# 本地工作记忆与开发工具产物
+.workbuddy/
+.taste-skill/
+AGENTS.md
+__pycache__/
+*.pyc
+bugflow-agent/

@@ -1,4 +1,5 @@
-import type { BugItem, BugStats, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RequirementItem, SysUser } from '../../types'
+import type { AutoFixResult, BatchFailPolicy, BatchFixResult, BatchSortPolicy, ReviewPackage, ReviewRequest, ReworkRequest, TaskComment, TaskDetail, TaskProgress } from '../../types'
+import type { BugItem, BugStats, CancelChangesResult, FixResult, FixTask, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RequirementItem, SysUser } from '../../types'
 
 const modules: ProjectModule[] = [
   { id: 1, code: 'ORDER', name: '订单服务', description: '订单与履约链路', deptId: 2, zentaoProductId: 1, owner: '张三', enabled: 1, repo: 'team/order-service', defaultBranch: 'main' },
@@ -23,11 +24,13 @@ const requirements: RequirementItem[] = [
 ]
 
 const tasks: FixTask[] = [
+  { id: 200, bugId: 103, sourceBugId: 1301, status: 'FAILED', assignee: 'cursor-executor', repo: 'team/pay-service', baseBranch: 'main', workBranch: 'fix/bug-1301-1765990000000', acceptance: '回调幂等', createdAt: '2026-12-18 09:00:00' },
   { id: 201, bugId: 102, sourceBugId: 1202, status: 'FIXING', assignee: 'cursor-executor', repo: 'team/order-service', baseBranch: 'main', workBranch: 'fix/bug-1202-1766000000000', acceptance: '分页后保留筛选条件; 补充单元测试', timeoutAt: '2026-12-18 12:00:00', createdAt: '2026-12-18 10:00:00' },
-  { id: 202, bugId: 103, sourceBugId: 1301, status: 'REVIEWING', assignee: 'cursor-executor', repo: 'team/pay-service', baseBranch: 'main', workBranch: 'fix/bug-1301-1766000001000', acceptance: '回调幂等; 补充并发测试', timeoutAt: '2026-12-18 12:10:00', createdAt: '2026-12-18 10:10:00' }
+  { id: 202, bugId: 103, sourceBugId: 1301, status: 'REVIEWING', assignee: 'cursor-executor', repo: 'team/pay-service', baseBranch: 'main', workBranch: 'fix/bug-1301-1766000001000', acceptance: '回调幂等; 补充并发测试', cancelable: true, timeoutAt: '2026-12-18 12:10:00', createdAt: '2026-12-18 10:10:00' }
 ]
 
 const results: FixResult[] = [
+  { id: 300, taskId: 200, testPassed: 0, testSummary: '自动修复链路失败，未产生有效测试结果', errorMessage: 'Cursor 执行超时（600 秒）', createdAt: '2026-12-18 09:10:00' },
   { id: 301, taskId: 202, testPassed: 1, testSummary: '12 个测试全部通过，新增 2 个幂等性用例', changedFiles: 'src/main/java/PayCallback.java, src/test/java/PayCallbackTest.java', commitList: 'a1b2c3d', durationMs: 184000, createdAt: '2026-12-18 10:40:00' }
 ]
 
@@ -114,7 +117,7 @@ export function getBug(id: number) {
 }
 
 export function getBugTasks(bugId: number) {
-  return Promise.resolve(ok(tasks.filter(t => t.bugId === bugId)))
+  return Promise.resolve(ok(viewTasks().filter(t => t.bugId === bugId)))
 }
 
 export function ignoreBug(id: number) {
@@ -144,6 +147,7 @@ export function getSyncLogs() {
 }
 
 export function createTask(req: { bugId: number; idempotencyKey: string; acceptance?: string[] }) {
+  assertFixable(req.bugId)
   // 与后端一致：仓库从缺陷所属项目配置读取，不接收前端传值
   const bug = bugs.find(b => b.id === req.bugId)
   const module = modules.find(m => m.id === bug?.moduleId)
@@ -182,7 +186,7 @@ export function claimNext() {
 }
 
 export function getTasks(params: Record<string, unknown> = {}) {
-  let list = [...tasks]
+  let list = viewTasks()
   if (params.status) list = list.filter(t => t.status === params.status)
   if (params.assignee) {
     const kw = String(params.assignee)
@@ -195,6 +199,7 @@ export function getTasks(params: Record<string, unknown> = {}) {
   if (params.keyword) {
     const kw = String(params.keyword)
     list = list.filter(t =>
+      (t.bugTitle || '').includes(kw) ||
       (t.repo || '').includes(kw) ||
       (t.workBranch || '').includes(kw) ||
       (t.acceptance || '').includes(kw) ||
@@ -207,7 +212,15 @@ export function getTasks(params: Record<string, unknown> = {}) {
 }
 
 export function getTask(id: number) {
-  return Promise.resolve(ok({ task: tasks.find(t => t.id === id) || null, result: results.find(r => r.taskId === id) || null }))
+  const task = viewTasks().find(t => t.id === id)
+  if (!task) throw new Error('任务不存在')
+  const result = results.find(r => r.taskId === id) || null
+  const detail: TaskDetail = {
+    task, result,
+    reviewPackage: result ? reviewPackage(task, result) : null,
+    comments: comments.filter(c => c.taskId === id)
+  }
+  return Promise.resolve(ok(detail))
 }
 
 export function submitResult(id: number, req: Record<string, unknown>) {
@@ -230,8 +243,43 @@ export function submitResult(id: number, req: Record<string, unknown>) {
   return Promise.resolve(ok(result))
 }
 
-export function reviewTask(id: number, req: { approved?: boolean; comment?: string }) {
+function cancelPreview(id: number): CancelChangesResult {
+  return {
+    taskId: id, workspace: 'F:\\mock\\pay-service', allowed: true, token: 'mock',
+    files: [
+      { path: 'src/main/java/PayCallback.java', action: 'RESTORE' },
+      { path: 'src/test/java/PayCallbackTest.java', action: 'DELETE' }
+    ]
+  }
+}
+
+export function previewCancelChanges(id: number) {
+  return Promise.resolve(ok(cancelPreview(id)))
+}
+
+export function cancelChanges(id: number) {
   const task = tasks.find(t => t.id === id)
+  if (task) {
+    task.status = 'CANCELLED'
+    task.cancelable = false
+  }
+  const bug = bugs.find(b => b.id === task?.bugId)
+  const latest = tasks.filter(t => t.bugId === task?.bugId && t.status !== 'CANCELLED').pop()
+  if (bug) bug.fixStatus = latest && ['LOCAL_FIXED', 'REVIEWING'].includes(latest.status) ? latest.status : 'PENDING'
+  return Promise.resolve(ok({ ...cancelPreview(id), message: '已取消本轮修改，还原 2 个文件' }))
+}
+
+export function reviewTask(id: number, req: ReviewRequest) {
+  const task = tasks.find(t => t.id === id)
+  const result = results.find(r => r.taskId === id)
+  if (task && result) {
+    if (req.checks) checks[id] = req.checks
+    const list = reviewPackage(task, result).checks
+    const done = list.filter(c => c.checked).length
+    if (req.approved && done < list.length && !req.force) throw new Error('请先勾选全部验收项')
+    pushComment(id, !req.approved ? 'REJECT' : done < list.length ? 'FORCE_APPROVE' : 'APPROVE',
+      `${req.comment ? req.comment + '\n' : ''}验收项已确认 ${done}/${list.length}`)
+  }
   if (task) task.status = req.approved ? 'FIXED' : 'PENDING'
   const bug = bugs.find(b => b.id === (task?.bugId || -1))
   if (bug) bug.fixStatus = req.approved ? 'FIXED' : 'PENDING'
@@ -350,3 +398,138 @@ export function saveProjectMembers(id: number, userIds: number[]) {
   memberRows.splice(0, memberRows.length, ...saved)
   return Promise.resolve(ok(saved))
 }
+// ---- 任务链、复核与后台执行 ----
+const comments: TaskComment[] = []
+const checks: Record<number, string[]> = {}
+const progress: TaskProgress[] = []
+const batches: BatchFixResult[] = []
+const DONE = ['FIXED', 'RESOLVED', 'AI_RESOLVED']
+const OPEN = ['LOCAL_FIXED', 'REVIEWING', 'FAILED', 'PENDING']
+
+function assertFixable(bugId: number) {
+  const bug = bugs.find(b => b.id === bugId)
+  if (bug && DONE.includes(bug.fixStatus)) throw new Error('该缺陷已修复，请先重新打开')
+  if (progress.some(p => p.bugId === bugId && p.state !== 'DONE')) throw new Error('该缺陷已有进行中的任务')
+}
+
+function viewTasks(): FixTask[] {
+  const sorted = [...tasks].sort((a, b) => b.id - a.id)
+  const order = Array.from(new Set(sorted.map(t => t.bugId)))
+  return order.flatMap(bugId => {
+    const chain = sorted.filter(t => t.bugId === bugId).reverse()
+    const latest = chain.filter(t => t.status !== 'CANCELLED').pop()
+    const bug = bugs.find(b => b.id === bugId)
+    return chain.map((t, i) => {
+      const old = !!latest && latest.id > t.id && OPEN.includes(t.status)
+      const p = progress.find(x => x.taskId === t.id)
+      return {
+        ...t, bugTitle: bug?.title, bugFixStatus: bug?.fixStatus, round: i + 1, totalRounds: chain.length,
+        status: old ? 'SUPERSEDED' : t.status, supersededBy: old ? latest!.id : null,
+        runState: p && p.state !== 'DONE' ? p.state : null
+      }
+    }).reverse()
+  })
+}
+
+function reviewPackage(task: FixTask, result: FixResult): ReviewPackage {
+  const items = (task.acceptance || '').split(';').map(s => s.trim()).filter(Boolean)
+  if (!items.length) items.push('按缺陷复现步骤验证，问题不再出现', '已查看本轮代码改动，确认没有无关修改')
+  const files = (result.changedFiles || '').split(/[,\n]/).map(s => s.trim()).filter(Boolean)
+  return {
+    summary: result.testSummary || '',
+    files,
+    filesSource: files.length ? 'result' : 'none',
+    risks: [files.length ? '未发现明显风险，仍请按验收项逐条确认' : '没有识别到变更文件，请到工作副本确认是否有实际改动'],
+    testPoints: ['按复现步骤重新操作一遍', '回归同一模块的相关功能'],
+    checks: items.map((text, i) => ({ id: `c${i + 1}`, text, checked: (checks[task.id] || []).includes(`c${i + 1}`) }))
+  }
+}
+
+function pushComment(taskId: number, kind: TaskComment['kind'], content: string) {
+  comments.push({ id: comments.length + 1, taskId, kind, content, author: '管理员', createdAt: new Date().toISOString().slice(0, 19) })
+}
+
+export function addTaskComment(id: number, content: string) {
+  pushComment(id, 'COMMENT', content)
+  return Promise.resolve(ok(comments.filter(c => c.taskId === id)))
+}
+
+export function saveReviewChecks(id: number, ids: string[]) {
+  checks[id] = ids
+  return Promise.resolve(ok(reviewPackage(tasks.find(t => t.id === id)!, results.find(r => r.taskId === id)!)))
+}
+
+export function reopenBug(id: number) {
+  const bug = bugs.find(b => b.id === id)
+  if (bug) bug.fixStatus = 'PENDING'
+  return Promise.resolve(ok(null))
+}
+
+let queueTail: Promise<void> = Promise.resolve()
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+export async function startFix(bugId: number, acceptance: string[] = [], rework = false): Promise<R<AutoFixResult>> {
+  const { data: task } = await createTask({ bugId, idempotencyKey: 'mock', acceptance })
+  const bug = bugs.find(b => b.id === bugId)!
+  const ahead = progress.filter(p => p.state !== 'DONE').length
+  const p: TaskProgress = {
+    taskId: task.id, bugId, sourceBugId: bug.sourceBugId, bugTitle: bug.title,
+    state: 'QUEUED', rework, startedAt: Date.now(), steps: []
+  }
+  progress.push(p)
+  queueTail = queueTail.then(async () => {
+    Object.assign(p, { state: 'RUNNING', startedAt: Date.now() })
+    Object.assign(task, { status: 'FIXING', assignee: 'cursor-executor' })
+    bug.fixStatus = 'FIXING'
+    for (const text of ['开始执行', 'AI 已启动（auto）', '搜索 submitOrder', '读取 src/main/java/Demo.java', '修改 src/main/java/Demo.java']) {
+      p.steps.push({ at: Date.now(), text })
+      p.latestStep = text
+      await wait(1200)
+    }
+    await submitResult(task.id, { testPassed: true, testSummary: '- 补充空值判断\n- 增加边界校验', changedFiles: 'src/main/java/Demo.java', durationMs: 6000 })
+    task.cancelable = true
+    Object.assign(p, { state: 'DONE', succeeded: true, finishedAt: Date.now(), message: '自动修复执行完成，请人工复核' })
+  })
+  return ok({ task: { ...task }, async: true, message: ahead ? `已加入队列，前面还有 ${ahead} 个任务` : '已开始在后台执行' })
+}
+
+export function startRework(id: number, req: ReworkRequest) {
+  const prev = tasks.find(t => t.id === id)!
+  assertFixable(prev.bugId)
+  pushComment(id, 'REWORK', req.comment || '')
+  return startFix(prev.bugId, req.acceptance?.length ? req.acceptance : (prev.acceptance || '').split(';').filter(Boolean), true)
+}
+
+export function getActiveProgress() {
+  const live = progress.filter(p => p.state !== 'DONE')
+  return Promise.resolve(ok(progress.map(p => ({ ...p, ahead: Math.max(0, live.indexOf(p)), steps: [] }))))
+}
+
+export function getTaskProgress(id: number) {
+  const p = progress.find(x => x.taskId === id)
+  return Promise.resolve(ok<TaskProgress>(p ? { ...p, steps: [...p.steps] } : { taskId: id, state: 'DONE', steps: [] }))
+}
+
+export function batchFix(bugIds: number[], name: string, failPolicy: BatchFailPolicy, sortPolicy: BatchSortPolicy) {
+  const rank = (id: number) => ['高', '中', '低'].indexOf(bugs.find(b => b.id === id)?.priority || '')
+  const ids = sortPolicy === 'PRIORITY' ? [...bugIds].sort((a, b) => rank(a) - rank(b)) : bugIds
+  const batchId = batches.length + 1
+  const items = ids.map((bugId, i) => {
+    const bug = bugs.find(b => b.id === bugId)!
+    const skip = DONE.includes(bug.fixStatus)
+    return {
+      id: i + 1, batchId, bugId, sourceBugId: bug.sourceBugId, bugTitle: bug.title,
+      status: skip ? 'SKIPPED' : 'SUCCESS', message: skip ? '该缺陷已修复，不能重复修复' : 'Mock 模式：修复完成'
+    }
+  })
+  const skipped = items.filter(i => i.status === 'SKIPPED').length
+  const detail: BatchFixResult = {
+    batch: { id: batchId, name: name || '批量修复（Mock）', status: 'COMPLETED', total: ids.length, processed: ids.length, succeeded: ids.length - skipped, failed: 0, skipped, failPolicy, sortPolicy },
+    items
+  }
+  batches.unshift(detail)
+  return Promise.resolve(ok(detail))
+}
+
+export const getBatch = (id: number) => Promise.resolve(ok(batches.find(b => b.batch.id === id)!))
+export const listBatches = () => Promise.resolve(ok(batches.map(b => b.batch)))

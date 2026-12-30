@@ -13,4 +13,8 @@ public class BatchFixRequest {
     private List<String> acceptance;
     /** 批次名称（可选） */
     private String name;
+    /** 失败策略：CONTINUE=继续（默认） / STOP=停止 */
+    private String failPolicy;
+    /** 执行顺序：PRIORITY=优先级优先（默认） / SELECTED=勾选顺序 */
+    private String sortPolicy;
 }

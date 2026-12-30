@@ -13,7 +13,8 @@
       <template #default>
         1）在下方直接修改配置 JSON 并点「保存配置」；2）到项目「配置 / AI」设为该项目默认 AI。<br />
         Cursor 支持 <code>autoRetryMax</code>（默认 1 = 失败后在同一会话自动续轮 1 次），也可以点任务中心的「继续修复」手动让 AI 接着改。<br />
-        涉及本机路径的字段（<code>pythonPath</code> / <code>bridgeScript</code> / <code>command</code> / <code>localPath</code>）优先取当前电脑后端的环境变量，因此同事之间不会互相覆盖本机目录。
+        涉及本机路径的字段（<code>pythonPath</code> / <code>bridgeScript</code> / <code>command</code> / <code>localPath</code>）优先取当前电脑后端的环境变量，因此同事之间不会互相覆盖本机目录。<br />
+        Orca 接入需本机安装并启动 Orca 桌面端、执行 <code>sql/patch_orca_provider.sql</code> 与 <code>sql/patch_orca_agent_routing.sql</code>，再用「检测本机环境」确认 <code>orca status --json</code> 运行时在线（CLI 未注册到 PATH 时会自动探测安装目录自带程序）。<code>agent=auto</code> 时由 Codex 无头决策者按缺陷特征从 <code>agentPool</code> 判断执行 Agent（失败自动降级规则路由）；Orca 建隔离工作树后由所选 Agent 的无头 CLI 执行，对话展示真实回复与变更文件；检测到额度/积分不足时自动冷却该 Agent 并切换到候选池中的下一个 Agent。
       </template>
     </el-alert>
 
@@ -84,7 +85,8 @@ function typeLabel(type: string) {
   const map: Record<string, string> = {
     cursor_bridge: 'cursor_bridge',
     cli: 'cli',
-    openai_compatible: 'openai_compatible'
+    openai_compatible: 'openai_compatible',
+    orca_cli: 'Orca ADE（多 Agent 编排）'
   }
   return map[type] || type || '-'
 }

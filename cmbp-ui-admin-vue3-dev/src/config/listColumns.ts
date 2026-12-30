@@ -41,13 +41,14 @@ export const LIST_COLUMNS: Record<ListKey, ColumnMeta[]> = {
   ],
   tasks: [
     { key: 'id', label: '任务', width: 90 },
+    { key: 'title', label: '缺陷标题', minWidth: 280 },
     { key: 'bugId', label: '缺陷', width: 90 },
     { key: 'status', label: '状态', width: 120 },
     { key: 'assignee', label: '执行人', width: 140 },
     { key: 'repo', label: '仓库', minWidth: 160 },
     { key: 'workBranch', label: '工作分支', minWidth: 200 },
     { key: 'createdAt', label: '创建时间', width: 160 },
-    { key: 'actions', label: '操作', width: 240, fixed: true, locked: true }
+    { key: 'actions', label: '操作', width: 160, fixed: true, locked: true }
   ]
 }
 

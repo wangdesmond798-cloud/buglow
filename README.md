@@ -271,18 +271,97 @@ bridge 模式首次使用前需在本机准备：① 安装 Cursor CLI（`%LOCAL
 
 **"改成功了却显示失败"**：Cursor 标准输出是 `{"subtype":"success","is_error":false,"result":"..."}`，其中 `result` 是完整修复说明。链路现已识别该成功标志：只要 Cursor 执行成功（代码已修改），任务即进入 **REVIEWING 待复核**，不再因"没跑测试/没找到 testPassed 字段"误判失败。测试结论由你人工验证后复核决定。修复说明取自 `result` 字段，`test_summary` 列已扩容为 `TEXT`，正常反馈不再截断。
 
-### Codex 按标题/模块分批派单（手动按钮 / 定时任务）
+### Orca 统筹执行（A 接法：BUGFLOW 主导业务，Orca 统筹 Agent 执行）
 
-Codex 只负责**任务分配决策**，不参与单条修复、也不复核代码；代码修改仍由 Cursor 完成。两种触发方式：
+BUGFLOW 保留禅道同步、缺陷/需求清单、任务状态机与人工复核闭环；所有缺陷修复统一路由到 Orca，由 Orca 创建隔离 `git worktree`、按缺陷特征选定执行 Agent，随后在 Orca 工作树内以该 Agent 的无头 CLI 执行修复。两者通过 `orca` CLI 对接（Orca 是桌面 ADE，CLI 只与运行中的 Orca 运行时通信，不是 Java 内嵌库）。
 
-1. **手动按钮**：缺陷列表工具栏点击 **Codex 分配任务**，可填**标题关键词**（下拉直接选择标题【】内的业务模块，也可自由输入，支持多个与 `!` 排除）、按标题业务模块分批及分组层级、项目模块范围、统一验收标准、是否分配后立即执行；默认仅生成分批计划，确认后在进度抽屉点「执行待办分配」启动。
+> Orca 本身不提供决策模型，`--agent` 必须显式指定。因此引入 **Codex 无头决策者**（`codex exec --sandbox read-only --skip-git-repo-check -`，只读沙箱、不修改文件，经标准输入接收缺陷信息并返回 JSON 决策）：`CodexDecisionMaker` 把 `orca agent installed --json` 与控制台 `agentPool` 的交集作为可执行候选池，Codex 在池内按缺陷标题/复现步骤/模块名判断由哪个 Agent 修复，`OrcaAgentRouter.parseDecision` 校验结果后交给 Orca 创建工作树；决策者不可用或输出无效时自动降级到基于关键词的确定性规则路由。候选池默认 `cursor,codex`；`AgentQuotaGuard` 会从输出中识别额度/积分/限流耗尽，把该 Agent 冷却（默认 30 分钟，`ORCA_AGENT_COOLDOWN_MINUTES` 可调）并按候选池顺序自动切换到下一个 Agent 在同一工作树内重试，冷却状态仅存内存、重启后端即恢复。
+
+启用步骤：
+
+1. 执行幂等增量脚本 `sql/patch_orca_provider.sql`（新增 `ai_provider.orca` 行与 `fix_task.ai_provider` 列）、`sql/patch_orca_agent_routing.sql`（开启 `agent=auto`、`agentPool=["cursor","codex"]`、`coordinatorAgent=codex`，并把所有项目模块默认 AI 切到 `orca`）、`sql/patch_orca_chat_id.sql`（把 `fix_task.chat_id` 扩容到 `varchar(512)`，容纳 Orca 多段会话句柄以支持自动续轮与对话追问）。
+2. 本机安装并启动 Orca 桌面端（orca.dev），确认 `orca status --json` 中 `runtime.reachable` 为 true；未把 CLI 注册到 PATH 时后端会自动探测安装目录自带的 `resources/bin/orca.exe`。同时把目标 Git 仓库添加到 Orca（或准备通过 `ORCA_REPO` 指定仓库选择器）。
+3. 到「系统管理 → AI Provider」启用 `orca`，点「检测本机环境」确认连通；再到「系统配置 → 项目配置 → AI 与说明书」把该项目默认 AI 设为 `orca`（也可留空继续用 Cursor，按项目热切换）。
+4. 后端环境变量（可选，本机路径字段优先于共享配置）：
+
+```bash
+ORCA_ENABLED=true                    # 启用 orca Provider（也可在界面开启）
+ORCA_COMMAND=orca                    # Orca CLI 命令或完整路径，Windows 下 .cmd 会自动走 cmd /c
+ORCA_AGENT=auto                      # auto = 按缺陷特征从候选池动态选型；填具体 ID 则固定 Agent
+ORCA_AGENT_POOL=cursor,codex         # 实际可用的执行 Agent 候选池（逗号分隔，顺序即优先级；额度不足时自动切换）
+ORCA_COORDINATOR_AGENT=codex         # 选型决策者：codex = codex exec 无头只读模式；none = 仅用规则路由
+ORCA_COORDINATOR_COMMAND=            # 决策者 CLI 路径，留空自动按平台选择 codex.cmd / codex
+ORCA_CURSOR_COMMAND=                 # cursor 无头执行 CLI，留空自动选择 cursor-agent.cmd / cursor-agent
+ORCA_CODEX_COMMAND=                  # codex 无头执行 CLI，留空自动选择 codex.cmd / codex
+ORCA_AGENT_COOLDOWN_MINUTES=30       # 额度耗尽后的 Agent 冷却分钟数
+ORCA_REPO=                           # Orca 已登记仓库选择器，如 path:F:/BUGFLOW 或 id:<repoId>；留空则从当前 worktree 解析
+ORCA_WORKTREE_PREFIX=bugflow-fix     # 自动创建的 worktree 名称前缀
+ORCA_SETUP=skip                      # worktree setup 策略，默认 skip 避免额外钩子改动
+ORCA_TIMEOUT=600                     # 单任务等待 Agent 完成超时（秒）
+```
+
+执行链路：`createChat` 阶段先由 `CodexDecisionMaker` 调用 Codex 无头决策者选定 Agent（失败则 `OrcaAgentRouter` 规则兜底），再调用 `orca worktree create --agent <agent> --surface terminal --setup skip --json` 创建独立工作树并把实际路径回写 `fix_task.workspace`。随后 `OrcaAgentRunner` 在该工作树目录内以所选 Agent 的无头 CLI 执行修复：`cursor` 走 `cursor-agent --trust --yolo -p --output-format stream-json --stream-partial-output`，`codex` 走 `codex exec -s workspace-write -c approval_policy=never --json -`，提示词一律经标准输入传入，避开 Windows 命令行转义与富文本截断。`CursorStream` / JSONL 事件解析把过程转成「AI 已启动、读取、修改、执行命令」可读步骤，最终 `result` 正文与真实变更文件写回对话记录，不再是终端 TUI 启动画面（实测 Orca 1.4.326 下 Cursor TUI 不回传回复、Codex TUI 被权限门挡住，故不再依赖 `terminal send/read` 回读；仅不支持无头执行的候选 Agent 才回退终端模式）。若输出命中额度/积分/限流耗尽，`AgentQuotaGuard` 冷却该 Agent 并按 `agentPool` 顺序自动切换下一个 Agent 在同一工作树内重试，全部冷却时明确报错并跳过无效自动续轮。追问与自动续轮复用同一工作树与会话句柄（`fix_task.chatId` 形如 `orca:<worktree>|<terminal>|<agent>`，兼容旧两段格式），文件快照、变更统计与「取消修改」都跟随 Orca worktree 目录。分支隔离由 Orca 负责，BUGFLOW 不再自行切换本地工作目录分支；安全边界不变：不自动提交、不自动推送，复核通过后由人工提交。
+
+> `fix_task.ai_provider` 锁定每轮执行器，历史任务无此列时按 Cursor 处理（chatId 带 `orca:` 前缀的自动识别为 Orca）；Cursor 链路保留，可在「系统管理 → AI Provider」停用 `orca` 或把项目默认 AI 切回 `cursor` 随时回退。
+
+### 账号隔离与 Orca 的关系（是否必须）
+
+**Orca 本身不要求 BUGFLOW 做账号隔离**；是否需要取决于部署方式，且要区分「业务账本归属」与「执行宿主归属」两层：
+
+| 部署方式 | 账号隔离是否必须 | 原因 |
+| --- | --- | --- |
+| 每人本机跑后端 + 本机 Orca，共享数据库（当前默认） | **必须保留** | Orca 是桌面 ADE，CLI 只连本机运行中的实例；`chat_id`（`orca:<worktree>|<terminal>|<agent>`）与 `fix_task.workspace` 只在创建它的那台电脑有效。跨账号访问会读到或触发他人工作树。 |
+| 一台服务器集中部署后端 + 单一 Orca 实例，多人共享工作台 | **不需要按账号隔离任务** | 改为按项目权限共享任务；所有人排队进入同一 Orca 实例，由 `git worktree` 与 `WorkspaceQueue` 隔离每次修复。代价是 Cursor/Codex 订阅额度与登录态集中消耗。 |
+
+当前代码按「本机执行归属」实现：`fix_task.user_id` 记录任务归属，`TaskService.requireOwned` 校验任务详情、留言、复核、返工、取消修改和 AI 对话（`ChatService.history/send`），`TaskProgressService.active(userId)` 只返回本人执行中的任务；`WorkspaceService` 用本机 `BUGFLOW_LOCAL_PATH` / Orca `ORCA_REPO` 指向本机执行环境。若改为共享工作台模式，需要把上述 `requireOwned` 换成项目成员权限校验，并把执行端固定到集中部署的 Orca 机器，而不是简单删掉隔离。
+
+### 把 Orca 部署到服务器（集中式共享工作台）
+
+**可行，但不是 Linux 容器式部署。** 按当前已验证的 Orca 1.4.326 链路，Orca 是 Windows 桌面 ADE，`orca status --json` 通过 `runtime.reachable` / `app.running` 判断运行中的本机实例；`OrcaCliExecutor`、`OrcaAgentRunner`、`CodexDecisionMaker` 都用 `ProcessBuilder` 直接拉起 `orca`、Cursor/Codex 无头 CLI，没有远程执行协议。因此服务器侧有三条硬约束：
+
+1. **Windows Server + 常驻交互式桌面会话**：安装并启动 Orca 桌面端，保持登录会话常驻；不能用 Linux、Server Core 或把 Orca 装成 Windows 服务，RDP 断开也不要注销会话，否则 `app.running` 变 false，全员修复中断。
+2. **BUGFLOW 后端与 Orca 同机、单实例**：后端在别的机器上必须另加远程执行网关；且 `TaskProgressService`（实时进度）、`AgentQuotaGuard`（额度冷却）、`WorkspaceQueue`（目录排队）都是进程内内存态，后端多实例会割裂进度、排队与冷却状态。
+3. **登录态与额度集中**：Cursor/Codex 登录态与订阅额度集中在服务器账号上，全员共用一份额度；Git 仓库与 worktree 落在服务器磁盘，需为服务器账号配置 Git 凭据，`ORCA_REPO` 指向服务器仓库选择器，不再按人设置 `BUGFLOW_LOCAL_PATH`。
+
+**代码改动清单**（当前代码仍是「本机执行归属」模式，不会自动变成共享工作台）：
+
+| 位置 | 现状 | 集中部署时改为 |
+| --- | --- | --- |
+| `TaskService.requireOwned / list / byBug` | 按 `fix_task.user_id` 过滤与校验 | 按项目成员权限校验（复用项目访问检查，关联缺陷所属项目/模块） |
+| `ChatService.history/send`、`TaskReviewService`、`AutoFixService.rework`、`TaskController` | 调用 `requireOwned` | 调用新的项目成员权限校验 |
+| `TaskProgressService.active(userId)` | 按 `userId` 过滤内存进度 | 按项目或全局返回，共享工作台可见他人执行进度 |
+| `CodexDispatchService` | 按 `currentUserId` 过滤工作区与任务 | 使用服务器固定仓库与项目范围 |
+| `WorkspaceService` | 本机 `BUGFLOW_LOCAL_PATH` 覆盖 | 返回服务器固定路径，移除按人覆盖 |
+| `application.yml` / 环境变量 | 默认本机工作副本 | 固定服务器仓库路径，显式设置 `ORCA_COMMAND`、`ORCA_REPO`、`ORCA_CURSOR_COMMAND`、`ORCA_CODEX_COMMAND` |
+
+**部署顺序**：新库先按 `sql/schema.sql` 加有序补丁建表（主脚本仍缺 `ai_provider`、`fix_task.user_id`、`fix_task.ai_provider`，且 `chat_id` 只有 `varchar(64)`，须补 `patch_ai_console.sql`、`patch_local_workspace_isolation.sql`、`patch_orca_provider.sql`、`patch_orca_chat_id.sql` 及批次/派单/对话补丁，详见 `docs/功能完整性对比-DevFlow-2026-12-30.md`「新环境部署完整性问题」；不要对现用库盲目全量执行）；然后在服务器登录 Orca 与 Cursor/Codex、把 Git 仓库加入 Orca，确认 `orca status --json` 的 `runtime.reachable=true`；最后同机单实例启动后端，前端指向服务器地址并分配项目成员权限。命令行示例：
+
+```bash
+ORCA_ENABLED=true
+ORCA_COMMAND="C:\Users\Administrator\AppData\Local\Programs\Orca\resources\bin\orca.exe"
+ORCA_REPO="path:D:\bugflow-repo"
+BUGFLOW_LOCAL_PATH="D:\bugflow-repo"
+ORCA_AGENT=auto
+ORCA_AGENT_POOL=cursor,codex
+ORCA_COORDINATOR_AGENT=codex
+ORCA_CURSOR_COMMAND=          # 服务器上 cursor-agent 完整路径
+ORCA_CODEX_COMMAND=           # 服务器上 codex 完整路径
+```
+
+**收益与代价**：成员免装 Orca 与本地工作副本，进度/对话可共享，仓库与依赖一致；但全员串行经过 `WorkspaceQueue` 的同一路径排队，订阅额度集中消耗易互相抢占，Orca 会话退出即全员中断（单点故障），权限边界从「账号」转为「项目成员 + 人工复核」，因此上表的权限改造是必须项而非可选项。若服务器只能是 Linux，则不能直接复用这套 Orca 链路，需要增加 Windows 执行节点，或绕开 Orca 直接调用无头 CLI（`cursor-agent` / `codex exec`）。
+
+### Orca 统筹分批派单（手动按钮 / 定时任务）
+
+Codex 决策者只负责**分批决策与执行 Agent 选型**，不参与单条修复、也不复核代码；每条缺陷由 Orca 建隔离工作树，并在该工作树内以选定 Agent 的无头 CLI 完成修改。两种触发方式：
+
+1. **手动按钮**：缺陷列表工具栏点击 **Orca 分配任务**，可填**标题关键词**（下拉直接选择标题【】内的业务模块，也可自由输入，支持多个与 `!` 排除）、按标题业务模块分批及分组层级、项目模块范围、统一验收标准、是否分配后立即执行；默认仅生成分批计划，确认后在进度抽屉点「执行待办分配」启动。
 2. **定时任务**：「系统管理 → 定时任务」中新建任务，处理器选 `codexDispatchJob`，配置 CRON 后自动派单；处理器参数可留空，或填 JSON（如 `{"acceptance":"修复后补充单元测试","titleKeywords":"学协会管理,成果库","titleLevel":2}`），也可直接填纯文本验收标准。
 
 执行链路：
 
 1. 筛选已配置本地工作副本、且无进行中修复任务的待修复缺陷，再按**标题关键词**与项目模块取交集；
 2. 从标题 `【一级模块--二级模块--三级模块】` 解析业务模块路径作为分批维度（可选完整路径或前 1/2/3 级），Codex（只读）决定分批顺序、每批缺陷与分配理由；后端校验分组归属、限制每批上限并补齐遗漏，保证不跨组混批、不漏单；
-3. 派单计划由单线程队列**串行**驱动 Cursor 逐条修复，同一时刻只修改一个缺陷，避免本地工作副本并发写冲突；
+3. 派单计划由单线程队列**串行**驱动每条缺陷进入 Orca 统筹链路（Codex 决策者选定执行 Agent、Orca 建隔离工作树并派发提示词），同一时刻只修一个缺陷，避免并发写冲突；
 4. 进度按批次与缺陷实时落库，进度抽屉显示每批的标题业务模块、分配理由、执行结果、变更文件，并可打开每条的 AI 对话窗口。
 
 Codex 全程使用 `codex exec -s read-only --skip-git-repo-check`，只输出分配计划，绝不写文件、不改代码；调用异常时自动按选定维度默认分批，不阻断流程。
@@ -301,11 +380,14 @@ CODEX_MAX_PER_BATCH=5              # 单模块单批最多缺陷数，超出自�
 
 ### AI 修复对话窗口（看改动、续条件）
 
-一键修复完成后会**自动弹出 AI 对话窗口**（缺陷详情结果卡片里也有「打开 AI 对话窗口」入口，任务列表有「对话」按钮）。窗口里能看到：
+一键修复后可在任务列表「AI 对话」、任务详情或执行中进度条打开对话窗口。窗口里按时间线能看到：
 
-- 每轮 Cursor **改了哪些文件**（`changedFiles`）；
+- 排队、Orca 选型、创建 worktree、调用 Agent、清理 worktree 等**完整执行步骤**（`STEP` 消息，执行中每 2 秒同步）；
+- 每轮 AI **改了哪些文件**（`changedFiles`）；
 - 每轮**如何修改、为什么这么改**（AI 返回的 `result` 修复说明）；
 - 失败轮次的错误原因与耗时。
+
+任务列表上方只保留「执行中 / 最新进度」摘要，不再堆叠步骤日志；改造前已结束的任务，其步骤会从 `fix_task_extra` 自动补入对话历史。
 
 对话是**真正的多轮会话**：一键修复时后端先通过 `cursor-agent create-chat` 建一个会话（`chat_id` 存进 `fix_task`），首轮和后续轮次都用 `--resume <chatId>` 续接同一会话，Cursor 保留上下文。在输入框继续写补充要求（例如「再补一个并发测试」「校验放到 service 层」），AI 会在同一上下文里接着改本地代码，不会从头开始。
 

@@ -45,8 +45,12 @@
       </template>
     </AdvancedFilter>
 
+    <RunningTasks :items="liveTasks" :now="now" />
+
     <el-table
       :data="tasks"
+      row-key="id"
+      :row-class-name="rowClass"
       v-loading="loading"
       :stripe="settings.striped"
       :border="settings.border"
@@ -55,14 +59,24 @@
     >
       <el-table-column v-if="settings.showIndex" type="index" label="#" width="60" />
       <template v-for="column in columns" :key="column.key">
-        <el-table-column v-if="column.key === 'bugId'" :label="column.label" :width="column.width">
+        <el-table-column v-if="column.key === 'title'" :label="column.label" :min-width="column.minWidth">
+          <template #default="{ row }">
+            <div class="title-cell" :class="{ follower: isFollower(row as FixTask) }">
+              <el-tag v-if="row.round" size="small" type="info" effect="plain">{{ roundLabel(row as FixTask) }}</el-tag>
+              <span v-if="isFollower(row as FixTask)" class="follower-text">同一缺陷的历史轮次</span>
+              <el-link v-else type="primary" @click="openDetail(row as FixTask)">{{ row.bugTitle || '-' }}</el-link>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column v-else-if="column.key === 'bugId'" :label="column.label" :width="column.width">
           <template #default="{ row }">
             {{ (row as FixTask).sourceBugId ?? (row as FixTask).bugId }}
           </template>
         </el-table-column>
         <el-table-column v-else-if="column.key === 'status'" :label="column.label" :width="column.width">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+            <el-tag v-if="row.runState === 'QUEUED'" type="info" size="small">排队中</el-tag>
+            <el-tag v-else :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column
@@ -79,29 +93,28 @@
         <el-table-column
           v-else-if="column.key === 'actions'"
           :label="column.label"
-          :width="Math.max(column.width || 0, 240)"
-          :min-width="240"
+          :width="Math.max(column.width || 0, actionsWidth)"
           fixed="right"
           class-name="col-actions"
         >
           <template #default="{ row }">
-            <div class="table-actions">
+            <div class="table-actions task-actions">
             <el-button link type="primary" @click="openDetail(row as FixTask)">详情</el-button>
             <el-button link type="primary" @click="openChat(row as FixTask)">AI 对话</el-button>
             <el-button
-              v-if="row.status === 'FAILED' || row.status === 'PENDING'"
+              v-if="canRework(row as FixTask)"
               link type="warning"
               :loading="reworkingId === (row as FixTask).id"
               @click="openRework(row as FixTask)"
-            >继续修复</el-button>
+            >{{ isReviewable(row.status) ? '重新修改' : '继续修复' }}</el-button>
+            <el-button v-if="canSubmit(row as FixTask)" link type="warning" @click="openResult(row as FixTask)">提交结果</el-button>
+            <el-button v-if="isReviewable(row.status)" link type="success" @click="openReview(row as FixTask)">复核</el-button>
             <el-button
-              v-if="row.status === 'LOCAL_FIXED' || row.status === 'REVIEWING'"
-              link type="warning"
-              :loading="reworkingId === (row as FixTask).id"
-              @click="openRework(row as FixTask)"
-            >重新修改</el-button>
-            <el-button link type="warning" :disabled="row.status !== 'FIXING'" @click="openResult(row as FixTask)">提交结果</el-button>
-            <el-button link type="success" :disabled="row.status !== 'REVIEWING' && row.status !== 'LOCAL_FIXED'" @click="openReview(row as FixTask)">复核</el-button>
+              v-if="(row as FixTask).cancelable"
+              link type="danger"
+              :loading="cancelLoadingId === (row as FixTask).id"
+              @click="openCancel(row as FixTask)"
+            >取消修改</el-button>
             </div>
           </template>
         </el-table-column>
@@ -116,30 +129,7 @@
       </template>
     </el-table>
 
-    <el-drawer v-model="detailVisible" title="任务详情" size="560px">
-      <template v-if="detail">
-        <el-descriptions :column="2" border size="small">
-          <el-descriptions-item label="任务 ID">{{ detail.task.id }}</el-descriptions-item>
-          <el-descriptions-item label="缺陷 ID">{{ detail.task.sourceBugId ?? detail.task.bugId }}</el-descriptions-item>
-          <el-descriptions-item label="状态">{{ statusLabel(detail.task.status) }}</el-descriptions-item>
-          <el-descriptions-item label="执行人">{{ detail.task.assignee }}</el-descriptions-item>
-          <el-descriptions-item label="基准分支" :span="2">{{ detail.task.baseBranch }}</el-descriptions-item>
-          <el-descriptions-item label="工作分支" :span="2">{{ detail.task.workBranch }}</el-descriptions-item>
-          <el-descriptions-item label="验收标准" :span="2">{{ detail.task.acceptance || '-' }}</el-descriptions-item>
-        </el-descriptions>
-        <h4>修复结果</h4>
-        <template v-if="detail.result">
-          <el-descriptions :column="1" border size="small">
-            <el-descriptions-item label="测试">{{ detail.result.testPassed === 1 ? '通过' : '未通过' }}</el-descriptions-item>
-            <el-descriptions-item label="测试摘要">{{ detail.result.testSummary }}</el-descriptions-item>
-            <el-descriptions-item label="变更文件">{{ detail.result.changedFiles }}</el-descriptions-item>
-            <el-descriptions-item label="提交">{{ detail.result.commitList }}</el-descriptions-item>
-            <el-descriptions-item label="错误信息">{{ detail.result.errorMessage || '-' }}</el-descriptions-item>
-          </el-descriptions>
-        </template>
-        <el-empty v-else description="尚未回传修复结果" :image-size="60" />
-      </template>
-    </el-drawer>
+    <TaskDetailDrawer ref="detailRef" with-actions @chat="openChat" @rework="openRework" @review="openReview" />
 
     <el-dialog v-model="resultVisible" title="提交修复结果（模拟 Cursor 回传）" width="560px">
       <el-form label-width="100px">
@@ -165,28 +155,24 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="reviewVisible" title="人工复核" width="460px">
+    <el-dialog v-model="reviewVisible" :title="`人工复核 · 任务 #${currentTask?.id ?? ''}`" width="600px">
+      <div v-if="currentTask?.bugTitle" class="review-title">{{ currentTask.bugTitle }}</div>
+      <div v-if="reviewPkg && currentTask" class="review-box">
+        <ReviewChecks :task-id="currentTask.id" :pkg="reviewPkg" editable />
+      </div>
       <el-radio-group v-model="reviewForm.approved">
         <el-radio :value="true">通过，标记为已修复（仅本地）</el-radio>
         <el-radio :value="false">驳回，重新进入候选池</el-radio>
       </el-radio-group>
-      <el-input v-model="reviewForm.comment" type="textarea" :rows="3" placeholder="复核意见" style="margin-top: 16px" />
+      <el-input v-model="reviewForm.comment" type="textarea" :rows="3" placeholder="复核意见，提交后可在任务详情中查看" style="margin-top: 12px" />
+      <el-alert v-if="needForce" type="warning" :closable="false" show-icon style="margin-top: 12px"
+        :title="`还有 ${uncheckedCount} 项验收未勾选。全部确认后可通过，也可以强制通过。`" />
       <template #footer>
         <el-button @click="reviewVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitReview">确认</el-button>
+        <el-button v-if="needForce" type="warning" :loading="reviewing" @click="submitReview(true)">强制通过</el-button>
+        <el-button v-else type="primary" :loading="reviewing" @click="submitReview(false)">确认</el-button>
       </template>
     </el-dialog>
-
-    <el-alert
-      v-if="reworkingId !== null"
-      class="rework-running"
-      type="info"
-      :closable="false"
-      show-icon
-      :title="`继续修复执行中 · 任务 #${reworkingId} · 已用时 ${reworkElapsed} 秒`"
-    >
-      <template #default>沿用上一轮 AI 会话（--resume）在当前本地工作副本继续修改；执行完成后自动刷新任务状态。</template>
-    </el-alert>
 
     <el-dialog v-model="reworkVisible" title="继续修复（沿用 AI 会话）" width="540px">
       <el-form label-width="100px" v-if="reworkTarget">
@@ -206,11 +192,45 @@
           <el-input v-model="reworkForm.acceptance" type="textarea" :rows="2" placeholder="可选；留空则继承上一轮验收标准" />
         </el-form-item>
         <el-alert type="info" :closable="false" show-icon
-          title="将基于原任务创建续轮任务，保留历史记录；沿用同一 Cursor 会话 --resume 保留上下文，只改本地工作副本，不自动提交或推送。" />
+          title="将基于原任务创建续轮任务并在后台执行，原任务标为「已替代」且保留历史记录；沿用同一 Cursor 会话 --resume 保留上下文，只改本地工作副本，不自动提交或推送。" />
       </el-form>
       <template #footer>
         <el-button @click="reworkVisible = false">取消</el-button>
         <el-button type="warning" :loading="reworkingId !== null" @click="submitRework">开始继续修复</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="cancelVisible"
+      :title="`取消修改 · 任务 #${cancelPreview?.taskId ?? ''}`"
+      width="680px"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!cancelling"
+      :show-close="!cancelling"
+    >
+      <template v-if="cancelPreview">
+        <el-alert
+          :type="cancelPreview.allowed ? 'warning' : 'error'"
+          :closable="false"
+          show-icon
+          :title="cancelPreview.message || '以下文件将恢复到本轮修改前的状态，包含本轮的 AI 对话追问。同一缺陷的其他轮次不受影响。'"
+        />
+        <div class="cancel-workspace">工作副本：{{ cancelPreview.workspace }}</div>
+        <el-table v-if="cancelPreview.files.length" :data="cancelPreview.files" size="small" max-height="360" border>
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.action === 'DELETE' ? 'danger' : 'primary'">{{ cancelActionLabels[row.action] }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="文件" prop="path" />
+          <el-table-column v-if="!cancelPreview.allowed" label="冲突" width="200">
+            <template #default="{ row }">{{ row.conflict || '-' }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <template #footer>
+        <el-button :disabled="cancelling" @click="cancelVisible = false">返回</el-button>
+        <el-button type="danger" :disabled="!cancelPreview?.allowed" :loading="cancelling" @click="submitCancel">确认取消修改</el-button>
       </template>
     </el-dialog>
 
@@ -219,37 +239,42 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
-  getTasks, getTask, claimNext, submitResult as apiSubmitResult, reviewTask, reworkTask,
+  getTasks, getTask, claimNext, submitResult as apiSubmitResult, reviewTask, reworkTask, previewCancelChanges, cancelChanges,
   getModules, getModuleAiConfig, saveModuleAiConfig, getAiProviders
 } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
 import AiChatDrawer from '../../../components/AiChatDrawer.vue'
+import TaskDetailDrawer from '../../../components/TaskDetailDrawer.vue'
+import RunningTasks from '../../../components/RunningTasks.vue'
+import ReviewChecks from '../../../components/ReviewChecks.vue'
 import { buildFilterParams, TASK_STATUS_OPTIONS } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
-import type { AiProvider, FixResult, FixTask, ProjectModule } from '../../../types'
+import { trackTask, useTaskProgress } from '../../../hooks/useTaskProgress'
+import type { AiProvider, CancelChangesResult, FixTask, ProjectModule, ReviewPackage } from '../../../types'
 import { formatDateTime } from '../../../utils'
+import { isBugDone, isChatReadonly, isReviewable, isReworkable, roundLabel, taskStatusLabel as statusLabel, taskStatusType as statusType } from '../../../utils/task'
 import { userState } from '../../../store/user'
-
-const statusLabels: Record<string, string> = Object.fromEntries(
-  TASK_STATUS_OPTIONS.map(s => [s.value, s.label])
-)
 
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('tasks')
 
-const filterValues = ref<Record<string, unknown>>({})
+// 从工作台概览进入时可带上初始状态筛选
+const initialStatus = useRoute().query.status
+const filterValues = ref<Record<string, unknown>>(
+  typeof initialStatus === 'string' && TASK_STATUS_OPTIONS.some(o => o.value === initialStatus) ? { status: initialStatus } : {}
+)
 const fuzzyKeyword = ref('')
 
 const tasks = ref<FixTask[]>([])
 const loading = ref(false)
 const claiming = ref(false)
-const detailVisible = ref(false)
+const detailRef = ref<InstanceType<typeof TaskDetailDrawer> | null>(null)
 const resultVisible = ref(false)
 const reviewVisible = ref(false)
-const detail = ref<{ task: FixTask; result: FixResult | null } | null>(null)
 const currentTask = ref<FixTask | null>(null)
 const resultForm = reactive({
   testPassed: true,
@@ -259,6 +284,10 @@ const resultForm = reactive({
   errorMessage: ''
 })
 const reviewForm = reactive({ approved: true, comment: '' })
+const reviewPkg = ref<ReviewPackage | null>(null)
+const reviewing = ref(false)
+const uncheckedCount = computed(() => reviewPkg.value?.checks.filter(c => !c.checked).length || 0)
+const needForce = computed(() => reviewForm.approved && uncheckedCount.value > 0)
 const chatDrawerRef = ref<InstanceType<typeof AiChatDrawer> | null>(null)
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
@@ -279,8 +308,6 @@ const reworkVisible = ref(false)
 const reworkTarget = ref<FixTask | null>(null)
 const reworkForm = reactive({ comment: '', acceptance: '' })
 const reworkingId = ref<number | null>(null)
-const reworkElapsed = ref(0)
-let reworkTimer: ReturnType<typeof setInterval> | null = null
 
 async function loadModuleAiConfig() {
   if (!selectedModuleId.value) {
@@ -323,68 +350,148 @@ async function submitRework() {
   if (!reworkTarget.value || reworkingId.value !== null) return
   const sourceId = reworkTarget.value.id
   reworkingId.value = sourceId
-  reworkElapsed.value = 0
-  const startedAt = Date.now()
-  reworkTimer = setInterval(() => {
-    reworkElapsed.value = Math.floor((Date.now() - startedAt) / 1000)
-  }, 1000)
   try {
     const res = await reworkTask(sourceId, {
       comment: reworkForm.comment.trim() || '上一轮修复未通过，请继续修正',
       acceptance: reworkForm.acceptance.split('\n').map(s => s.trim()).filter(Boolean)
     })
     reworkVisible.value = false
-    if (res.data?.execSucceeded || res.data?.testPassed) {
+    if (res.data?.async) {
+      ElMessage.success(res.data.message)
+      await trackTask(res.data.task.id)
+    } else if (res.data?.execSucceeded || res.data?.testPassed) {
       ElMessage.success(`继续修复完成：${res.data.message}`)
     } else {
       ElMessage.warning(res.data?.message || '继续修复已执行，需人工复核')
     }
     await load()
-    if (res.data?.task?.id) {
-      openChat(res.data.task)
-    }
   } catch (e: unknown) {
-    const err = e as { response?: { data?: { message?: string } }; message?: string }
-    ElMessage.error(err.response?.data?.message || err.message || '继续修复失败')
+    ElMessage.error(errorText(e, '继续修复失败'))
   } finally {
-    if (reworkTimer !== null) {
-      clearInterval(reworkTimer)
-      reworkTimer = null
-    }
     reworkingId.value = null
   }
 }
 
-function openChat(task: FixTask) {
-  chatDrawerRef.value?.open(task.id, task.chatId)
-}
+const cancelActionLabels: Record<string, string> = { RESTORE: '恢复内容', DELETE: '删除新增', RECREATE: '找回删除' }
+const cancelVisible = ref(false)
+const cancelPreview = ref<CancelChangesResult | null>(null)
+const cancelLoadingId = ref<number | null>(null)
+const cancelling = ref(false)
+const canRework = (t: FixTask) => isReworkable(t.status) && !isBugDone(t.bugFixStatus)
+const canSubmit = (t: FixTask) => t.status === 'FIXING' && !t.runState
 
-function statusType(s: string): 'info' | 'primary' | 'success' | 'warning' | 'danger' {
-  const map: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {
-    CREATED: 'info', ASSIGNED: 'warning', FIXING: 'primary',
-    REVIEWING: 'success', LOCAL_FIXED: 'success', FIXED: 'success', FAILED: 'danger', PENDING: 'info'
+/** 按按钮最多的一行计算操作列宽度；窄屏时收窄，按钮自动换行 */
+const narrowQuery = window.matchMedia('(max-width: 900px)')
+const narrow = ref(narrowQuery.matches)
+const onNarrowChange = (e: MediaQueryListEvent) => { narrow.value = e.matches }
+narrowQuery.addEventListener('change', onNarrowChange)
+onUnmounted(() => narrowQuery.removeEventListener('change', onNarrowChange))
+
+const actionsWidth = computed(() => {
+  if (narrow.value) return 180
+  // 按钮文字固定 14px，每颗按钮另占约 14px 的内边距和间距
+  const button = (chars: number) => chars * 14 + 14
+  let widest = 0
+  for (const t of tasks.value) {
+    let width = button(2) + button(3.6)
+    if (canRework(t)) width += button(4)
+    if (canSubmit(t)) width += button(4)
+    if (isReviewable(t.status)) width += button(2)
+    if (t.cancelable) width += button(4)
+    widest = Math.max(widest, width)
   }
-  return map[s] || 'info'
+  return Math.ceil(widest + 32)
+})
+
+function errorText(e: unknown, fallback: string) {
+  const err = e as { response?: { data?: { message?: string } }; message?: string }
+  return err.response?.data?.message || err.message || fallback
 }
 
-function statusLabel(s: string) {
-  return statusLabels[s] || s || '-'
+async function openCancel(task: FixTask) {
+  if (cancelLoadingId.value !== null) return
+  cancelLoadingId.value = task.id
+  try {
+    const res = await previewCancelChanges(task.id)
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '读取改动失败')
+    cancelPreview.value = res.data
+    cancelVisible.value = true
+  } catch (e: unknown) {
+    ElMessage.error(errorText(e, '读取改动失败'))
+  } finally {
+    cancelLoadingId.value = null
+  }
 }
+
+async function submitCancel() {
+  const preview = cancelPreview.value
+  if (!preview?.allowed || cancelling.value) return
+  cancelling.value = true
+  try {
+    const res = await cancelChanges(preview.taskId, preview.token || '')
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '取消修改失败')
+    ElMessage.success(res.data.message || '已取消本轮修改')
+    cancelVisible.value = false
+    await load()
+  } catch (e: unknown) {
+    ElMessage.error(errorText(e, '取消修改失败'))
+    // 刷新预览，展示最新的冲突情况
+    try {
+      const latest = await previewCancelChanges(preview.taskId)
+      if (latest.code !== 0 || !latest.data) throw new Error(latest.message)
+      cancelPreview.value = latest.data
+    } catch {
+      cancelVisible.value = false
+      await refreshQuietly()
+    }
+  } finally {
+    cancelling.value = false
+  }
+}
+
+function openChat(task: FixTask) {
+  chatDrawerRef.value?.open(task.id, task.chatId, isChatReadonly(task.status))
+}
+
+/** 列表按缺陷聚合，组内第二行起为跟随行 */
+const followerIds = computed(() => new Set(
+  tasks.value.filter((t, i) => i > 0 && tasks.value[i - 1].bugId === t.bugId).map(t => t.id)
+))
+const isFollower = (t: FixTask) => followerIds.value.has(t.id)
+const rowClass = ({ row }: { row: FixTask }) => row.status === 'SUPERSEDED' || row.status === 'CANCELLED' ? 'row-history' : ''
 
 function onFuzzySearch(keyword: string) {
   fuzzyKeyword.value = keyword
   load()
 }
 
+const queryParams = () => ({ ...buildFilterParams(filterValues.value), keyword: fuzzyKeyword.value })
+
 async function load() {
   loading.value = true
   try {
-    const res = await getTasks({ ...buildFilterParams(filterValues.value), keyword: fuzzyKeyword.value })
+    const res = await getTasks(queryParams())
     tasks.value = res.data || []
   } finally {
     loading.value = false
   }
 }
+
+async function refreshQuietly() {
+  try {
+    tasks.value = (await getTasks(queryParams())).data || []
+    await detailRef.value?.reload()
+  } catch {
+    // 后台刷新失败时保留当前列表
+  }
+}
+
+const { live: liveTasks, now } = useTaskProgress(refreshQuietly)
+let activated = false
+onActivated(() => {
+  if (activated) void refreshQuietly()
+  activated = true
+})
 
 async function claim() {
   claiming.value = true
@@ -402,9 +509,7 @@ async function claim() {
 }
 
 async function openDetail(task: FixTask) {
-  const res = await getTask(task.id)
-  detail.value = res.data
-  detailVisible.value = true
+  await detailRef.value?.open(task.id)
 }
 
 function openResult(task: FixTask) {
@@ -433,19 +538,30 @@ async function submitResult() {
   await load()
 }
 
-function openReview(task: FixTask) {
-  currentTask.value = task
+async function openReview(task: FixTask) {
+  const res = await getTask(task.id)
+  currentTask.value = res.data.task
+  reviewPkg.value = res.data.reviewPackage || null
   reviewForm.approved = true
   reviewForm.comment = ''
   reviewVisible.value = true
 }
 
-async function submitReview() {
-  if (!currentTask.value) return
-  await reviewTask(currentTask.value.id, { ...reviewForm })
-  ElMessage.success('复核已提交')
-  reviewVisible.value = false
-  await load()
+async function submitReview(force: boolean) {
+  if (!currentTask.value || reviewing.value) return
+  reviewing.value = true
+  try {
+    await reviewTask(currentTask.value.id, {
+      ...reviewForm,
+      checks: reviewPkg.value?.checks.filter(c => c.checked).map(c => c.id),
+      force
+    })
+    ElMessage.success('复核已提交')
+    reviewVisible.value = false
+    await load()
+  } finally {
+    reviewing.value = false
+  }
 }
 
 onMounted(async () => {
@@ -462,14 +578,9 @@ onMounted(async () => {
     // 说明书面板加载失败不阻断任务列表
   }
 })
-
-onUnmounted(() => {
-  if (reworkTimer !== null) clearInterval(reworkTimer)
-})
 </script>
 
 <style scoped>
-h4 { margin: 18px 0 8px; }
 .workbench-info {
   margin-bottom: 14px;
   padding: 12px 14px;
@@ -492,5 +603,15 @@ h4 { margin: 18px 0 8px; }
   font-weight: 600;
   color: var(--bf-text, #0f172a);
 }
-.rework-running { margin-bottom: 12px; }
+.title-cell { display: flex; align-items: center; gap: 8px; }
+.title-cell .el-tag { flex: none; }
+.title-cell.follower { padding-left: 16px; }
+.follower-text { color: var(--bf-muted, #64748b); font-size: 13px; }
+/* 空间不足时整颗按钮换到下一行，避免被单元格裁掉 */
+.task-actions { display: flex; flex-wrap: wrap; gap: 6px 4px; }
+.task-actions .el-button.is-link { flex: none; padding: 0 4px; }
+:deep(.row-history td) { color: var(--bf-muted, #64748b); }
+.review-title { font-weight: 600; margin-bottom: 12px; }
+.review-box { padding: 12px 14px 4px; margin-bottom: 12px; border: 1px solid var(--bf-border, #e2e8f0); border-radius: var(--bf-radius, 8px); max-height: 300px; overflow-y: auto; }
+.cancel-workspace { margin: 12px 0 8px; font-size: 13px; word-break: break-all; color: var(--bf-muted, #64748b); }
 </style>

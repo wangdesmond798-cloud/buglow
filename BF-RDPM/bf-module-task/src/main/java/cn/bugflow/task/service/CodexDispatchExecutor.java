@@ -25,9 +25,10 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 本机 Codex 派单执行器（只读）。
- * 输入按模块分组的待修复缺陷清单，由 Codex 决定分批顺序与分配理由；
+ * 本机 Codex 派单决策器（只读）。
+ * 输入按模块分组的待修复缺陷清单，由 Codex 决策者决定分批顺序与分配理由；
  * 后端负责校验归属、限制每批条数并补齐遗漏，保证不跨模块混批、不漏单。
+ * 分批计划交给 Orca 统筹执行：为每条缺陷建隔离工作树并动态选定执行 Agent。
  * Codex 全程使用 codex exec -s read-only，只输出分配计划，绝不修改代码。
  */
 @Slf4j
@@ -82,7 +83,7 @@ public class CodexDispatchExecutor {
             // 缺陷过多时只把代表性样本交给 Codex 决策，其余按分组自动补齐，避免提示词超长
             String context = objectMapper.writeValueAsString(sampleBatches(fallback.getBatches(), 60));
             String prompt = String.format(
-                    "你是 BUGFLOW 的任务分配官，负责按【%s】把待修复缺陷分批派发给 Cursor。" +
+                    "你是 BUGFLOW 的任务分配官，负责按【%s】把待修复缺陷分批，交由 Orca 统筹执行。" +
                             "请只做分配决策，不要修改任何文件、不要执行任何写操作，不要执行代码修复。" +
                             "下面是按%s整理好的待修复缺陷清单（JSON，titleGroup 为从缺陷标题【】内解析出的业务模块）：%s。" +
                             "统一补充验收标准：%s。" +

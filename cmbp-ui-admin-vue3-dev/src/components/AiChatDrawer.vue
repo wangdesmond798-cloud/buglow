@@ -11,6 +11,7 @@
         <span class="chat-title">AI 修复对话</span>
         <el-tag v-if="taskId" size="small" type="info" effect="plain">任务 #{{ taskId }}</el-tag>
         <el-tag v-if="chatId" size="small" type="success" effect="plain">会话已连接</el-tag>
+        <el-tag v-if="running" size="small" type="warning" effect="plain">执行中 · 实时同步</el-tag>
       </div>
     </template>
 
@@ -19,23 +20,31 @@
         type="info"
         :closable="false"
         show-icon
-        title="下方展示 Cursor 每轮改了什么、如何修改；可继续输入补充条件，AI 会在同一会话中接着改。"
+        title="执行步骤与 AI 每轮改了什么、如何修改都在同一对话流中；Orca 统筹时自动选定执行 Agent，额度不足会切换候选 Agent；可继续输入补充条件，AI 会在同一工作树中接着改。"
       />
-      <div v-for="msg in messages" :key="msg.id" class="msg-row" :class="msg.role.toLowerCase()">
-        <div class="msg-avatar">{{ roleLabel(msg.role) }}</div>
-        <div class="msg-main">
-          <div class="msg-meta">
-            <span class="msg-role">{{ roleName(msg.role) }}</span>
-            <span class="msg-time">{{ msg.createdAt || '' }}</span>
+      <div v-for="(msg, index) in messages" :key="msg.id ?? `step-${index}`" class="msg-row" :class="msg.role.toLowerCase()">
+        <template v-if="msg.role === 'STEP'">
+          <div class="step-line">
+            <span class="step-time">{{ stepTime(msg.createdAt) }}</span>
+            <span class="step-text">{{ msg.content || '' }}</span>
           </div>
-          <div v-if="msg.role === 'USER'" class="msg-content">{{ msg.content || '-' }}</div>
-          <div v-else class="msg-content md-body" v-html="renderMarkdown(msg.content || '')"></div>
-          <div v-if="msg.changedFiles" class="msg-files">
-            <div class="files-label">本轮变更文件</div>
-            <div class="files-value">{{ msg.changedFiles }}</div>
+        </template>
+        <template v-else>
+          <div class="msg-avatar">{{ roleLabel(msg.role) }}</div>
+          <div class="msg-main">
+            <div class="msg-meta">
+              <span class="msg-role">{{ roleName(msg.role) }}</span>
+              <span class="msg-time">{{ msg.createdAt || '' }}</span>
+            </div>
+            <div v-if="msg.role === 'USER'" class="msg-content">{{ msg.content || '-' }}</div>
+            <div v-else class="msg-content md-body" v-html="renderMarkdown(msg.content || '')"></div>
+            <div v-if="msg.changedFiles" class="msg-files">
+              <div class="files-label">本轮变更文件</div>
+              <div class="files-value">{{ msg.changedFiles }}</div>
+            </div>
+            <div v-if="msg.errorMessage" class="msg-error">原因：{{ msg.errorMessage }}</div>
           </div>
-          <div v-if="msg.errorMessage" class="msg-error">原因：{{ msg.errorMessage }}</div>
-        </div>
+        </template>
       </div>
       <div v-if="!messages.length && !loading" class="chat-empty">
         <el-empty description="暂无对话记录" :image-size="60" />
@@ -43,7 +52,8 @@
     </div>
 
     <template #footer>
-      <div class="chat-footer">
+      <div v-if="readonly" class="chat-tip">该任务的修改已取消，只能查看历史对话。如需再次修改，请重新发起修复。</div>
+      <div v-else class="chat-footer">
         <el-input
           v-model="input"
           type="textarea"
@@ -62,9 +72,10 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getChatHistory, sendChat } from '../api'
+import { Loading } from '@element-plus/icons-vue'
+import { getChatHistory, getTask, getTaskProgress, sendChat } from '../api'
 import type { ChatResponse, FixChatMessage } from '../types'
 
 const visible = ref(false)
@@ -74,27 +85,54 @@ const messages = ref<FixChatMessage[]>([])
 const input = ref('')
 const loading = ref(false)
 const sending = ref(false)
+const running = ref(false)
 const bodyRef = ref<HTMLElement | null>(null)
 
-function open(id: number | null, currentChatId?: string) {
+const readonly = ref(false)
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollSeq = 0
+
+function stopPoll() {
+  pollSeq++
+  if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = null
+}
+
+function open(id: number | null, currentChatId?: string, isReadonly = false) {
+  stopPoll()
   taskId.value = id
+  readonly.value = isReadonly
   chatId.value = currentChatId || ''
   input.value = ''
+  messages.value = []
+  running.value = false
   visible.value = true
 }
 
 function close() {
+  stopPoll()
   visible.value = false
 }
+
+onUnmounted(stopPoll)
 
 defineExpose({ open, close })
 
 function roleLabel(role: string) {
-  return role === 'USER' ? '我' : role === 'ASSISTANT' ? 'AI' : '系'
+  return role === 'USER' ? '我' : role === 'ASSISTANT' ? 'AI' : role === 'STEP' ? '步' : '系'
 }
 
 function roleName(role: string) {
-  return role === 'USER' ? '我' : role === 'ASSISTANT' ? 'Cursor AI' : '系统'
+  if (role === 'USER') return '我'
+  if (role === 'ASSISTANT') return chatId.value.startsWith('orca:') ? 'Orca Agent' : 'Cursor AI'
+  if (role === 'STEP') return '执行步骤'
+  return '系统'
+}
+
+function stepTime(text?: string): string {
+  if (!text) return ''
+  const d = new Date(text)
+  return Number.isNaN(d.getTime()) ? text.slice(11, 19) : d.toTimeString().slice(0, 8)
 }
 
 /** 转义 HTML，避免 AI 输出中的标签被当作真实 HTML 执行 */
@@ -216,27 +254,50 @@ function renderMarkdown(md: string): string {
   return out.join('')
 }
 
-async function scrollBottom() {
+async function scrollBottom(force = true) {
   await nextTick()
   const el = bodyRef.value
-  if (el) el.scrollTop = el.scrollHeight
+  if (!el) return
+  if (force || el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
+    el.scrollTop = el.scrollHeight
+  }
 }
 
-async function loadHistory() {
-  if (!taskId.value) {
+/** 执行中每 2 秒同步一次对话，让步骤和 AI 回复实时出现在同一时间线 */
+async function loadHistory(silent = false) {
+  const id = taskId.value
+  if (!id) {
     messages.value = []
+    running.value = false
     return
   }
-  loading.value = true
+  if (!silent) loading.value = true
+  const mySeq = ++pollSeq
   try {
-    const res = await getChatHistory(taskId.value)
+    const [res, progress] = await Promise.all([getChatHistory(id), getTaskProgress(id)])
+    if (mySeq !== pollSeq || !visible.value) return
     messages.value = res.data || []
-    await scrollBottom()
+    if (!chatId.value) {
+      try {
+        const t = (await getTask(id)).data?.task
+        if (t?.chatId) chatId.value = t.chatId
+      } catch {
+        // 会话 ID 补齐失败不影响对话展示
+      }
+    }
+    running.value = progress.data?.state !== 'DONE'
+    await scrollBottom(!silent)
   } catch (e: unknown) {
-    const err = e as { response?: { data?: { message?: string } }; message?: string }
-    ElMessage.error(err.response?.data?.message || err.message || '加载对话历史失败')
+    if (!silent) {
+      const err = e as { response?: { data?: { message?: string } }; message?: string }
+      ElMessage.error(err.response?.data?.message || err.message || '加载对话历史失败')
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
+  }
+  if (mySeq === pollSeq && visible.value) {
+    if (running.value) pollTimer = setTimeout(() => void loadHistory(true), 2000)
+    else pollTimer = null
   }
 }
 
@@ -255,6 +316,7 @@ async function submit() {
   await scrollBottom()
   try {
     const res = await sendChat(taskId.value, text)
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '请求失败')
     const data: ChatResponse = res.data
     if (data.chatId) chatId.value = data.chatId
     messages.value.push({
@@ -327,6 +389,29 @@ async function submit() {
 }
 .msg-row.system .msg-avatar {
   background: var(--bf-muted, #94a3b8);
+}
+/* 执行步骤：紧凑时间线，与对话消息交错展示 */
+.msg-row.step { margin-top: 6px; }
+.step-line {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  padding: 3px 8px;
+  border-left: 2px solid color-mix(in srgb, var(--bf-primary, #0b7285) 30%, var(--bf-border, #e2e8f0));
+  background: color-mix(in srgb, var(--bf-primary, #0b7285) 3%, transparent);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.step-time {
+  flex: none;
+  color: var(--bf-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+.step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--bf-text, #0f172a);
 }
 .msg-main {
   max-width: 78%;

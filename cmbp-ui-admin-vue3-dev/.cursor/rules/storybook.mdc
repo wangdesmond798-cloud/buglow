@@ -1,0 +1,11 @@
+---
+description: 使用当前项目的 Storybook MCP 查询组件和预览
+alwaysApply: true
+---
+
+修改本项目 UI 组件、组件样式或 Story 前，必须先使用 `storybook-bugflow` MCP 获取已有组件文档，无需用户重复要求。先调用 `docs-list`，再调用 `docs-show` 核实属性、事件和示例；编写 Story 前调用 `get-storybook-story-instructions`，修改 UI 后调用 `stories-preview`。第三方库的 API 用法继续通过 Context7 核实。
+
+- 本地服务通过 `npm run storybook` 启动，MCP 地址为 `http://127.0.0.1:6006/mcp`。
+- 先发现服务实际提供的工具，再查询组件列表、组件属性和已有示例；不要猜测属性。
+- 服务未启动时，在用户授权的本项目中启动服务后重试；不可用时明确说明，不声称已查询或验证。
+- 当前接入组件文档和开发工具，未配置浏览器测试工具；不要声称已运行 Storybook 交互或视觉测试。

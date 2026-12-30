@@ -6,10 +6,12 @@ import cn.bugflow.framework.auth.UserContext;
 import cn.bugflow.framework.common.BizException;
 import cn.bugflow.task.dto.ChatRequest;
 import cn.bugflow.task.dto.ChatResponse;
+import cn.bugflow.task.dto.TaskProgress;
 import cn.bugflow.task.entity.FixChatMessage;
 import cn.bugflow.task.entity.FixTask;
 import cn.bugflow.task.mapper.FixChatMessageMapper;
 import cn.bugflow.task.mapper.FixTaskMapper;
+import cn.bugflow.task.snapshot.ChangeSnapshotService;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,6 +23,11 @@ import org.springframework.util.StringUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /** AI 修复对话：查看历史、在同一 Cursor 会话中追加修改条件 */
@@ -37,46 +44,102 @@ public class ChatService {
     private final FixTaskMapper taskMapper;
     private final FixChatMessageMapper chatMessageMapper;
     private final TaskService taskService;
-    private final CursorCliExecutor cursorCliExecutor;
+    private final AiExecutorRouter executorRouter;
     private final ObjectMapper objectMapper;
     private final WorkspaceService workspaceService;
     private final BugMapper bugMapper;
+    private final ChangeSnapshotService snapshotService;
+    private final WorkspaceQueue queue;
+    private final TaskProgressService progressService;
+    private final TaskExtraStore store;
 
     public List<FixChatMessage> history(Long taskId) {
-        requireTask(taskId);
-        return chatMessageMapper.selectList(Wrappers.<FixChatMessage>lambdaQuery()
-                .eq(FixChatMessage::getTaskId, taskId)
-                .orderByAsc(FixChatMessage::getId));
+        // 对话与 Orca 会话句柄绑定本机执行归属，跨账号访问会读到或触发他人的工作树
+        taskService.requireOwned(taskId);
+        List<FixChatMessage> msgs = new ArrayList<>(chatMessageMapper.selectList(
+                Wrappers.<FixChatMessage>lambdaQuery()
+                        .eq(FixChatMessage::getTaskId, taskId)
+                        .orderByAsc(FixChatMessage::getId)));
+        // 兼容改造前已落库到 fix_task_extra 的执行步骤，让历史任务也能在对话中看到完整过程
+        boolean hasSteps = msgs.stream().anyMatch(m -> "STEP".equals(m.getRole()));
+        if (!hasSteps) {
+            List<TaskProgress.Step> steps = store.progress(taskId);
+            if (steps != null && !steps.isEmpty()) {
+                for (TaskProgress.Step s : steps) {
+                    FixChatMessage m = new FixChatMessage();
+                    m.setTaskId(taskId);
+                    m.setRole("STEP");
+                    m.setContent(s.getText());
+                    m.setCreatedAt(LocalDateTime.ofInstant(Instant.ofEpochMilli(s.getAt()), ZoneId.systemDefault()));
+                    msgs.add(m);
+                }
+                msgs.sort(Comparator.comparing(
+                        m -> m.getCreatedAt() == null ? LocalDateTime.MIN : m.getCreatedAt()));
+            }
+        }
+        return msgs;
     }
 
     public ChatResponse send(Long taskId, ChatRequest req) {
-        FixTask task = requireTask(taskId);
+        FixTask task = taskService.requireOwned(taskId);
+        if ("CANCELLED".equals(task.getStatus())) {
+            throw new BizException(409, "该任务的修改已取消，请重新发起修复");
+        }
+        if (TaskService.SUPERSEDED.equals(taskService.get(taskId).getStatus())) {
+            throw new BizException(409, "该任务已被新一轮替代，请在最新一轮任务中继续对话");
+        }
         if (req == null || !StringUtils.hasText(req.getMessage())) {
             throw new BizException(400, "消息内容不能为空");
         }
-        if (!cursorCliExecutor.isEnabled()) {
-            throw new BizException(400, "AI 执行器未启用，请设置 CURSOR_ENABLED=true 并重启后端");
+        AiExecutor executor = executorRouter.forTask(task);
+        if (!executor.isEnabled()) {
+            throw new BizException(400, "AI 执行器未启用（" + executor.code() + "），请在「系统管理 → AI Provider」启用后重试");
         }
         Long userId = UserContext.get() == null ? null : UserContext.get().getId();
         Bug bug = bugMapper.selectById(task.getBugId());
         Long moduleId = bug == null ? null : bug.getModuleId();
-        WorkspaceService.Resolved resolved = workspaceService.resolve(userId, moduleId, task.getWorkspace());
-        String workspace = resolved.getLocalPath();
+        // Orca 任务的工作目录是已建立的独立 worktree，不能被本机 BUGFLOW_LOCAL_PATH 覆盖
+        String workspace = "orca".equals(executor.code()) && StringUtils.hasText(task.getWorkspace())
+                ? task.getWorkspace()
+                : workspaceService.resolve(userId, moduleId, task.getWorkspace()).getLocalPath();
         if (!StringUtils.hasText(workspace) || !Files.isDirectory(Path.of(workspace))) {
             throw new BizException(400, "本机工作副本目录不存在：" + workspace);
         }
+        // 追问是同步请求，目录被占用时直接提示，不让页面长时间等待
+        WorkspaceQueue.Ticket ticket = queue.tryAcquire(workspace);
+        if (ticket == null) {
+            throw new BizException(409, "该工作副本正在执行其他修复任务，请等任务结束后再发送");
+        }
+        try {
+            return sendLocked(taskId, requireTask(taskId), workspace, req.getMessage().trim());
+        } finally {
+            ticket.release();
+        }
+    }
+
+    private ChatResponse sendLocked(Long taskId, FixTask task, String workspace, String userMessage) {
         // 以当前本机配置路径为准，保证追问始终在发起人的本地副本中执行
         if (!workspace.equals(task.getWorkspace())) {
             task.setWorkspace(workspace);
             taskMapper.updateById(task);
         }
-        String userMessage = req.getMessage().trim();
-        save(taskId, "USER", userMessage, null, false, null, null);
-        log.info("对话追问 taskId={} chatId={} 本机工作副本={} 内容={}",
-                taskId, task.getChatId(), workspace, userMessage);
-
-        long started = System.currentTimeMillis();
-        String output = cursorCliExecutor.chat(task, userMessage);
+        // 追问产生的改动并入该任务的快照；没有快照的历史任务不补建
+        ChangeSnapshotService.Capture capture = snapshotService.begin(task, Path.of(workspace), false);
+        long started;
+        String output;
+        AiExecutor executor = executorRouter.forTask(task);
+        AiStepListener listener = new AiStepListener(s -> progressService.step(taskId, s));
+        try {
+            executor.listen(listener);
+            save(taskId, "USER", userMessage, null, false, null, null);
+            log.info("对话追问 provider={} taskId={} chatId={} 本机工作副本={} 内容={}",
+                    executor.code(), taskId, task.getChatId(), workspace, userMessage);
+            started = System.currentTimeMillis();
+            output = executor.chat(task, userMessage);
+        } finally {
+            executor.listen(null);
+            snapshotService.finish(capture);
+        }
         long durationMs = System.currentTimeMillis() - started;
         JsonNode root = parseRoot(output);
         String summary = findText(root, "result", "testSummary", "test_summary");
@@ -88,7 +151,10 @@ public class ChatService {
             summary = truncate(output, MAX_CONTENT_LEN);
         }
         if (!StringUtils.hasText(changedFiles)) {
-            changedFiles = "";
+            changedFiles = String.join("\n", listener.editedFiles());
+        }
+        if (!execSucceeded && !StringUtils.hasText(errorMessage) && FixGate.isQuotaExhausted(output)) {
+            errorMessage = "AI 额度已用尽，请检查对应 Provider 账号订阅额度";
         }
 
         save(taskId, "ASSISTANT", summary, changedFiles, execSucceeded, errorMessage, durationMs);

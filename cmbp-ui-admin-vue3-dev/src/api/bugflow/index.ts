@@ -1,4 +1,5 @@
-import type { AiProvider, AiProviderTestResult, AutoFixResult, BatchFixResult, BugHistory, BugItem, BugStats, ChatResponse, CodexDispatchPlan, CodexDispatchRequest, CodexDispatchResult, FixBatch, FixChatMessage, FixResult, FixTask, LocalWorkspaceVO, ModuleAiConfig, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
+import type { BatchFailPolicy, BatchSortPolicy, ReviewPackage, ReviewRequest, TaskComment, TaskDetail, TaskProgress } from '../../types'
+import type { AiProvider, AiProviderTestResult, AutoFixResult, BatchFixResult, BugHistory, CancelChangesResult, BugItem, BugStats, ChatResponse, CodexDispatchPlan, CodexDispatchRequest, CodexDispatchResult, FixBatch, FixChatMessage, FixResult, FixTask, LocalWorkspaceVO, ModuleAiConfig, PageResult, ProjectCard, ProjectCredential, ProjectMemberVO, ProjectModule, R, RepoTestResult, RequirementItem, ReworkRequest, SyncLog, SysUser } from '../../types'
 import http from '../http'
 import { pageUsers } from '../system'
 import * as mock from './mock'
@@ -77,70 +78,25 @@ export function assignTask(id: number, actor = 'system'): Promise<R<FixTask>> {
   return (USE_MOCK ? mock.assignTask(id) : http.post(`/tasks/${id}/assign`, null, { params: { actor } })) as Promise<R<FixTask>>
 }
 
-/** 缺陷一键自动修复：建任务、建分支、执行修改、回传结果 */
+/** 缺陷一键自动修复：建好任务后立即返回，修复在后台执行 */
 export function autoFixBug(bugId: number, acceptance: string[] = []): Promise<R<AutoFixResult>> {
-  if (USE_MOCK) {
-    return Promise.resolve({
-      code: 0,
-      message: 'ok',
-      data: {
-        task: {
-          id: 901,
-          bugId,
-          status: 'REVIEWING',
-          assignee: 'cursor-executor',
-          repo: 'team/order-service',
-          workspace: 'F:\\BUGFLOW',
-          baseBranch: 'main',
-          workBranch: `fix/bug-${bugId}-mock`,
-          createdAt: new Date().toISOString()
-        },
-        message: 'Mock 模式：自动修复执行完成',
-        workspace: 'F:\\BUGFLOW',
-        branch: `fix/bug-${bugId}-mock`,
-        changedFiles: 'src/main/java/Demo.java',
-        commitList: '',
-        testPassed: true
-      }
-    })
-  }
-  return http.post('/tasks/auto-fix', { bugId, acceptance }, { timeout: 600000 })
+  return USE_MOCK ? mock.startFix(bugId, acceptance) : http.post('/tasks/auto-fix', { bugId, acceptance, async: true }, { timeout: 600000 })
 }
 
 /** 批量修复：一次提交多个缺陷，后台串行执行，返回批次供轮询进度 */
-export function batchFixBug(bugIds: number[], acceptance: string[] = [], name = ''): Promise<R<BatchFixResult>> {
-  if (USE_MOCK) {
-    return Promise.resolve({
-      code: 0,
-      message: 'ok',
-      data: {
-        batch: {
-          id: Date.now(), name: name || '批量修复（Mock）', status: 'COMPLETED',
-          total: bugIds.length, processed: bugIds.length, succeeded: bugIds.length,
-          failed: 0, skipped: 0, createdAt: new Date().toISOString()
-        },
-        items: bugIds.map((bugId, i) => ({
-          id: i + 1, batchId: 0, bugId, bugTitle: `缺陷 #${bugId}`, status: 'SUCCESS',
-          taskId: 900 + i, message: 'Mock 模式：批量修复完成', createdAt: new Date().toISOString()
-        }))
-      }
-    })
-  }
-  return http.post('/tasks/batch-fix', { bugIds, acceptance, name })
+export function batchFixBug(bugIds: number[], acceptance: string[] = [], name = '',
+  failPolicy: BatchFailPolicy = 'CONTINUE', sortPolicy: BatchSortPolicy = 'PRIORITY'): Promise<R<BatchFixResult>> {
+  return USE_MOCK ? mock.batchFix(bugIds, name, failPolicy, sortPolicy) : http.post('/tasks/batch-fix', { bugIds, acceptance, name, failPolicy, sortPolicy })
 }
 
 /** 批量修复批次详情（轮询进度） */
 export function getBatchFix(batchId: number): Promise<R<BatchFixResult>> {
-  return USE_MOCK
-    ? batchFixBug([], [], '').then(r => r)
-    : http.get(`/tasks/batch-fix/${batchId}`)
+  return USE_MOCK ? mock.getBatch(batchId) : http.get(`/tasks/batch-fix/${batchId}`)
 }
 
 /** 批量修复批次列表 */
 export function listBatchFix(): Promise<R<FixBatch[]>> {
-  return USE_MOCK
-    ? Promise.resolve({ code: 0, message: 'ok', data: [] })
-    : http.get('/tasks/batch-fix')
+  return USE_MOCK ? mock.listBatches() : http.get('/tasks/batch-fix')
 }
 
 /** 取消批量修复 */
@@ -238,35 +194,41 @@ export function sendChat(taskId: number, message: string): Promise<R<ChatRespons
   return http.post(`/tasks/${taskId}/chat`, { message }, { timeout: 600000 })
 }
 
-/** 复核结果不对时基于原任务重新修改：新建返工任务、带上复核意见、保留历史任务 */
+/** 复核结果不对时基于原任务重新修改：新建返工任务并在后台执行 */
 export function reworkTask(id: number, req: ReworkRequest): Promise<R<AutoFixResult>> {
-  if (USE_MOCK) {
-    return Promise.resolve({
-      code: 0,
-      message: 'ok',
-      data: {
-        task: {
-          id: 902,
-          bugId: 645,
-          status: 'REVIEWING',
-          assignee: 'cursor-executor',
-          workspace: 'F:\\BUGFLOW',
-          baseBranch: 'main',
-          workBranch: `fix/bug-rework-${id}-mock`,
-          acceptance: `返工原因：${req.comment || '人工复核未通过'}`,
-          createdAt: new Date().toISOString()
-        },
-        message: 'Mock 模式：重新修改执行完成',
-        workspace: 'F:\\BUGFLOW',
-        branch: `fix/bug-rework-${id}-mock`,
-        changedFiles: 'src/main/java/Demo.java',
-        commitList: '',
-        testPassed: true,
-        execSucceeded: true
-      }
-    })
-  }
-  return http.post(`/tasks/${id}/rework`, req, { timeout: 600000 })
+  return USE_MOCK ? mock.startRework(id, req) : http.post(`/tasks/${id}/rework`, req, { params: { async: true }, timeout: 600000 })
+}
+
+/** 本机排队、执行中和刚结束的任务 */
+export function getActiveProgress(): Promise<R<TaskProgress[]>> {
+  return USE_MOCK ? mock.getActiveProgress() : http.get('/tasks/progress')
+}
+
+export function getTaskProgress(id: number): Promise<R<TaskProgress>> {
+  return USE_MOCK ? mock.getTaskProgress(id) : http.get(`/tasks/${id}/progress`)
+}
+
+export function addTaskComment(id: number, content: string): Promise<R<TaskComment[]>> {
+  return USE_MOCK ? mock.addTaskComment(id, content) : http.post(`/tasks/${id}/comments`, { content })
+}
+
+export function saveReviewChecks(id: number, checks: string[]): Promise<R<ReviewPackage>> {
+  return USE_MOCK ? mock.saveReviewChecks(id, checks) : http.put(`/tasks/${id}/checks`, { checks })
+}
+
+/** 重新打开已修复或已解决的缺陷 */
+export function reopenBug(id: number): Promise<R<void>> {
+  return (USE_MOCK ? mock.reopenBug(id) : http.post(`/bugs/${id}/reopen`)) as Promise<R<void>>
+}
+
+/** 预览取消本轮修改将影响的文件 */
+export function previewCancelChanges(id: number): Promise<R<CancelChangesResult>> {
+  return USE_MOCK ? mock.previewCancelChanges(id) : http.get(`/tasks/${id}/cancel-changes`, { timeout: 150000 })
+}
+
+/** 取消本轮修改：还原本机工作副本中的文件 */
+export function cancelChanges(id: number, token: string): Promise<R<CancelChangesResult>> {
+  return USE_MOCK ? mock.cancelChanges(id) : http.post(`/tasks/${id}/cancel-changes`, { token }, { timeout: 150000 })
 }
 
 export function claimNext(executor = 'cursor-executor'): Promise<R<FixTask | null>> {
@@ -305,15 +267,15 @@ export function getTasks(params: Record<string, unknown> = {}): Promise<R<FixTas
   return USE_MOCK ? mock.getTasks(params) : http.get('/tasks', { params })
 }
 
-export function getTask(id: number): Promise<R<{ task: FixTask; result: FixResult | null }>> {
-  return (USE_MOCK ? mock.getTask(id) : http.get(`/tasks/${id}`)) as Promise<R<{ task: FixTask; result: FixResult | null }>>
+export function getTask(id: number): Promise<R<TaskDetail>> {
+  return USE_MOCK ? mock.getTask(id) : http.get(`/tasks/${id}`)
 }
 
 export function submitResult(id: number, req: Record<string, unknown>): Promise<R<FixResult>> {
   return USE_MOCK ? mock.submitResult(id, req) : http.post(`/tasks/${id}/result`, req)
 }
 
-export function reviewTask(id: number, req: { approved: boolean; comment?: string }): Promise<R<FixTask>> {
+export function reviewTask(id: number, req: ReviewRequest): Promise<R<FixTask>> {
   return (USE_MOCK ? mock.reviewTask(id, req) : http.post(`/tasks/${id}/review`, req)) as Promise<R<FixTask>>
 }
 

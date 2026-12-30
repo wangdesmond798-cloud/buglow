@@ -6,7 +6,7 @@
       </el-button>
       <el-divider direction="vertical" />
       <span class="project-bar-label">当前项目</span>
-      <span class="project-bar-name">{{ currentModule?.name || `项目 #${currentModuleId}` }}</span>
+      <span class="project-bar-name">{{ currentModule?.name || (currentModuleId ? `项目 #${currentModuleId}` : '全部项目') }}</span>
       <span class="project-bar-tip">
         {{ currentModule ? (currentModule.description || `负责人：${currentModule.owner || '-'}`) : '' }}
       </span>
@@ -66,24 +66,13 @@
         :loading="batchStarting"
         @click="openBatchFix"
       >批量修复{{ selectedBugs.length ? `（${selectedBugs.length}）` : '' }}</el-button>
-      <el-button type="primary" :loading="dispatchStarting" @click="openDispatchDialog">Codex 分配任务</el-button>
+      <el-button type="primary" :loading="dispatchStarting" @click="openDispatchDialog">Orca 分配任务</el-button>
       <span v-if="selectedBugs.length" class="toolbar-tip">已选 {{ selectedBugs.length }} 条缺陷</span>
       <el-button v-if="lastBatchId" link type="primary" @click="openBatchProgress(lastBatchId!)">查看上次批量进度</el-button>
       <el-button v-if="lastDispatchId" link type="primary" @click="openDispatchProgress(lastDispatchId!)">查看上次派单计划</el-button>
     </div>
 
-    <el-alert
-      v-if="autoFixingId !== null || reworkingTaskId !== null"
-      class="autofix-running"
-      type="info"
-      :closable="false"
-      show-icon
-    >
-      <template #title>{{ reworkingTaskId !== null ? '重新修改' : '一键修复' }}执行中 · 已用时 {{ autoFixElapsed }} 秒</template>
-      <template #default>
-        {{ reworkingTaskId !== null ? `任务 #${reworkingTaskId}` : `缺陷 #${bugNo(autoFixingId)}` }} 正在本地工作副本中由 Cursor 修改代码。请打开该项目配置的本地目录查看文件实时变化；执行完成后此处自动显示结果。
-      </template>
-    </el-alert>
+    <RunningTasks :items="liveTasks" :now="now" />
 
     <el-table
       :data="bugs"
@@ -138,12 +127,16 @@
         </el-table-column>
         <el-table-column v-else-if="column.key === 'actions'" :label="column.label" :width="column.width" class-name="col-actions" fixed="right">
           <template #default="{ row }">
-            <el-button
-              link type="warning"
-              :loading="autoFixingId === row.id"
-              @click="autoFix(row as BugItem)"
-            >一键修复</el-button>
-            <el-button link type="primary" @click="openCreateTask(row as BugItem)">建任务</el-button>
+            <el-button v-if="isBugDone(row.fixStatus)" link type="warning" @click="reopen(row as BugItem)">重新打开</el-button>
+            <template v-else>
+              <el-button
+                link type="warning"
+                :loading="autoFixingId === row.id"
+                :disabled="liveBugIds.has(row.id)"
+                @click="autoFix(row as BugItem)"
+              >{{ liveBugIds.has(row.id) ? '处理中' : '一键修复' }}</el-button>
+              <el-button link type="primary" @click="openCreateTask(row as BugItem)">建任务</el-button>
+            </template>
             <el-button
               v-if="!['FIXED', 'RESOLVED', 'AI_RESOLVED'].includes(row.fixStatus)"
               link type="success"
@@ -245,41 +238,25 @@
           <img v-if="previewUrl" :src="previewUrl" style="width: 100%" />
         </el-dialog>
         <div class="drawer-actions">
-          <el-button type="primary" :loading="autoFixingId === current.id" @click="autoFix(current)">
-            一键修复当前缺陷
+          <el-button v-if="isBugDone(current.fixStatus)" type="warning" plain @click="reopen(current)">重新打开</el-button>
+          <el-button v-else type="primary" :loading="autoFixingId === current.id" :disabled="liveBugIds.has(current.id)" @click="autoFix(current)">
+            {{ liveBugIds.has(current.id) ? '正在后台处理' : '一键修复当前缺陷' }}
           </el-button>
         </div>
-        <el-alert
-          v-if="autoFixResult && current && autoFixResult.task.bugId === current.id"
-          :title="autoFixResult.message"
-          :type="(autoFixResult.execSucceeded || autoFixResult.testPassed) ? 'success' : 'warning'"
-          :closable="false"
-          show-icon
-        >
-      <template #default>
-        <div>任务 #{{ autoFixResult.task.id }} · 分支 {{ autoFixResult.branch || autoFixResult.task.workBranch }}</div>
-        <div v-if="autoFixResult.changedFiles">变更文件：{{ autoFixResult.changedFiles }}</div>
-        <div v-if="autoFixResult.result?.testSummary">修复说明：{{ autoFixResult.result.testSummary }}</div>
-        <div v-if="autoFixResult.result?.errorMessage">原因：{{ autoFixResult.result.errorMessage }}</div>
-        <div style="margin-top: 8px">
-          <el-button link type="primary" @click="openChat(autoFixResult!.task.id, autoFixResult!.chatId)">
-            打开 AI 对话窗口，继续补充修改要求
-          </el-button>
-        </div>
-      </template>
-    </el-alert>
+        <RunningTasks :items="liveTasks.filter(p => p.bugId === current?.id)" :now="now" />
         <h4>关联修复任务</h4>
         <el-timeline v-if="bugTasks.length">
-          <el-timeline-item v-for="t in bugTasks" :key="t.id" :timestamp="t.createdAt || ''" placement="top">
-            <el-tag size="small" :type="statusType(t.status)">{{ statusLabel(t.status) }}</el-tag>
-            <span style="margin-left: 8px">任务 #{{ t.id }} · {{ t.workBranch }}</span>
+          <el-timeline-item v-for="t in bugTasks" :key="t.id" :timestamp="formatDateTime(t.createdAt)" placement="top">
+            <el-tag size="small" :type="statusType(t.status)">{{ t.runState === 'QUEUED' ? '排队中' : statusLabel(t.status) }}</el-tag>
+            <span style="margin-left: 8px">{{ roundLabel(t) }} 任务 #{{ t.id }}</span>
+            <el-button link type="primary" style="margin-left: 8px" @click="taskDetailRef?.open(t.id)">详情</el-button>
             <el-button
               link type="primary"
               style="margin-left: 8px"
-              @click="openChat(t.id, t.chatId)"
+              @click="openChat(t.id, t.chatId, isChatReadonly(t.status))"
             >对话</el-button>
             <el-button
-              v-if="['REVIEWING', 'LOCAL_FIXED', 'FAILED', 'PENDING'].includes(t.status)"
+              v-if="isReworkable(t.status) && !isBugDone(current.fixStatus)"
               link type="warning"
               style="margin-left: 8px"
               :loading="reworkingTaskId === t.id"
@@ -336,7 +313,7 @@
           />
         </el-form-item>
         <el-alert type="info" :closable="false" show-icon
-          title="将新建返工任务，旧任务与修复结果保留；改动仍只发生在本地工作副本，不自动提交或推送。" />
+          title="将新建返工任务并在后台执行，旧任务标为「已替代」并保留修复结果；改动仍只发生在本地工作副本，不自动提交或推送。" />
       </el-form>
       <template #footer>
         <el-button @click="reworkVisible = false">取消</el-button>
@@ -366,16 +343,32 @@
     <el-dialog v-model="batchDialogVisible" title="批量修复" width="640px">
       <el-alert type="info" :closable="false" show-icon
         title="选中缺陷将加入同一批次，由 Cursor 在后台逐个串行修改本地工作副本；同一时刻只修复一个，避免并发写冲突。" />
+      <el-alert v-if="batchDoneCount" type="warning" :closable="false" show-icon style="margin-top: 8px"
+        :title="`其中 ${batchDoneCount} 条缺陷已修复或已解决，将被跳过。`" />
       <div class="batch-selected">
         <div class="batch-selected-title">待修复缺陷（{{ selectedBugs.length }}）</div>
         <div class="batch-selected-list">
-          <div v-for="bug in selectedBugs" :key="bug.id" class="batch-selected-item">
+          <div v-for="bug in batchPreview" :key="bug.id" class="batch-selected-item">
             <span class="batch-bug-id">#{{ bug.sourceBugId ?? bug.id }}</span>
+            <el-tag v-if="isBugDone(bug.fixStatus)" size="small" type="info">跳过</el-tag>
+            <el-tag v-else-if="bug.priority" size="small" effect="plain">{{ bug.priority }}</el-tag>
             <span class="batch-bug-title">{{ bug.title }}</span>
           </div>
         </div>
       </div>
-      <el-form label-width="90px" style="margin-top: 14px">
+      <el-form label-width="100px" style="margin-top: 14px">
+        <el-form-item label="执行顺序">
+          <el-radio-group v-model="batchSortPolicy">
+            <el-radio value="PRIORITY">优先级高的先执行</el-radio>
+            <el-radio value="SELECTED">按勾选顺序</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="失败处理">
+          <el-radio-group v-model="batchFailPolicy">
+            <el-radio value="CONTINUE">继续执行后续缺陷</el-radio>
+            <el-radio value="STOP">停止批次</el-radio>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="统一验收标准">
           <el-input
             v-model="batchAcceptance"
@@ -390,7 +383,7 @@
       </el-form>
       <template #footer>
         <el-button @click="batchDialogVisible = false">取消</el-button>
-        <el-button type="warning" :loading="batchStarting" @click="submitBatchFix">开始批量修复</el-button>
+        <el-button type="warning" :loading="batchStarting" :disabled="batchDoneCount === selectedBugs.length" @click="submitBatchFix">开始批量修复</el-button>
       </template>
     </el-dialog>
 
@@ -417,6 +410,8 @@
           <span class="batch-stat ok">成功 {{ batchDetail.batch.succeeded }}</span>
           <span class="batch-stat bad">失败 {{ batchDetail.batch.failed }}</span>
           <span class="batch-stat skip">跳过 {{ batchDetail.batch.skipped }}</span>
+          <span v-if="batchDetail.batch.failPolicy">{{ batchDetail.batch.failPolicy === 'STOP' ? '失败即停' : '失败后继续' }}</span>
+          <span v-if="batchDetail.batch.sortPolicy">{{ batchDetail.batch.sortPolicy === 'PRIORITY' ? '优先级优先' : '按勾选顺序' }}</span>
         </div>
         <el-alert
           v-if="batchDetail.batch.status === 'RUNNING'"
@@ -427,6 +422,7 @@
             ? `正在修复：#${batchDetail.batch.currentSourceBugId ?? batchDetail.batch.currentBugId} ${batchDetail.batch.currentBugTitle}`
             : '正在准备执行…'"
         />
+        <RunningTasks v-if="batchRunning" :items="liveTasks.filter(p => p.bugId === batchDetail?.batch.currentBugId)" :now="now" />
         <div class="batch-items">
           <div v-for="item in batchDetail.items" :key="item.id" class="batch-item" :class="item.status.toLowerCase()">
             <div class="batch-item-head">
@@ -436,6 +432,7 @@
             <div v-if="item.message" class="batch-item-msg">{{ item.message }}</div>
             <div v-if="item.changedFiles" class="batch-item-files">变更文件：{{ item.changedFiles }}</div>
             <div class="batch-item-actions">
+              <el-button v-if="item.taskId" link type="primary" @click="taskDetailRef?.open(item.taskId!)">查看任务</el-button>
               <el-button
                 v-if="item.taskId"
                 link type="primary"
@@ -459,10 +456,10 @@
       </template>
     </el-drawer>
 
-    <!-- Codex 按标题/模块分批派单配置弹窗 -->
-    <el-dialog v-model="dispatchDialogVisible" title="Codex 分配任务" width="680px">
+    <!-- Orca 统筹：Codex 决策者按标题/模块分批，Orca 建隔离工作树并选定执行 Agent -->
+    <el-dialog v-model="dispatchDialogVisible" title="Orca 分配任务" width="680px">
       <el-alert type="info" :closable="false" show-icon
-        title="可按缺陷标题指定修复范围（如「学协会管理」「成果库」），Codex 根据标题【】内的业务模块分批并给出理由，再由 Cursor 按批次串行修改本地工作副本。" />
+        title="可按缺陷标题指定修复范围（如「学协会管理」「成果库」），Codex 决策者按标题【】内的业务模块分批并给出理由，再由 Orca 为每条缺陷创建隔离工作树、动态选定执行 Agent 并串行修复。" />
       <el-form label-width="120px" style="margin-top: 14px">
         <el-form-item label="标题关键词">
           <el-select
@@ -506,7 +503,7 @@
         </el-form-item>
       </el-form>
       <el-alert type="success" :closable="false" show-icon
-        title='定时任务同样支持：在「系统管理 → 定时任务」选择 codexDispatchJob，参数可填 {"titleKeywords":"学协会管理","titleLevel":2}。' />
+        title='定时任务同样支持：在「系统管理 → 定时任务」选择 codexDispatchJob（Orca 统筹派单），参数可填 {"titleKeywords":"学协会管理","titleLevel":2}。' />
       <template #footer>
         <el-button @click="dispatchDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="dispatchStarting" @click="submitDispatch">生成派单计划</el-button>
@@ -517,7 +514,7 @@
     <el-drawer v-model="dispatchProgressVisible" size="760px">
       <template #header>
         <div class="batch-progress-header">
-          <span class="batch-progress-title">Codex 按模块派单计划</span>
+          <span class="batch-progress-title">Orca 统筹派单计划</span>
           <el-tag v-if="dispatchDetail" size="small" :type="dispatchStatusTag(dispatchDetail.plan.status)" effect="plain">
             {{ dispatchStatusLabel(dispatchDetail.plan.status) }}
           </el-tag>
@@ -526,7 +523,7 @@
       </template>
       <div v-if="dispatchDetail" class="batch-progress-body">
         <el-alert v-if="dispatchDetail.plan.summary" type="info" :closable="false" show-icon
-          :title="`Codex 分配说明：${dispatchDetail.plan.summary}`" />
+          :title="`分批计划说明（Codex 决策者）：${dispatchDetail.plan.summary}`" />
         <el-progress
           :percentage="dispatchPercent()"
           :status="dispatchDetail.plan.status === 'COMPLETED' ? 'success' : undefined"
@@ -554,6 +551,7 @@
             <div v-if="item.message" class="batch-item-msg">{{ item.message }}</div>
             <div v-if="item.changedFiles" class="batch-item-files">变更文件：{{ item.changedFiles }}</div>
             <div class="batch-item-actions">
+              <el-button v-if="item.taskId" link type="primary" @click="taskDetailRef?.open(item.taskId!)">查看任务</el-button>
               <el-button v-if="item.taskId" link type="primary" @click="openChat(item.taskId!, item.chatId || undefined)">
                 查看 AI 对话
               </el-button>
@@ -580,31 +578,37 @@
       </template>
     </el-drawer>
 
+    <TaskDetailDrawer ref="taskDetailRef" />
     <AiChatDrawer ref="chatDrawerRef" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import {
   getBugs, getBugStats, getBugTasks, getBugHistory, syncBugHistory, getModules,
   getSyncHistoryStatus, syncAllBugHistories,
   createTask, assignTask, autoFixBug, reworkTask, ignoreBug, resolveBug as resolveBugApi,
   markLocalAiResolved as markLocalAiResolvedApi, runSync,
-  batchFixBug, getBatchFix, cancelBatchFix,
+  batchFixBug, getBatchFix, cancelBatchFix, listBatchFix, reopenBug, getBug,
   createCodexDispatch, getCodexDispatch, getCodexTitleGroups, cancelCodexDispatch, executeCodexDispatch,
   getModuleAiConfig, saveModuleAiConfig
 } from '../../../api'
 import AdvancedFilter from '../../../components/AdvancedFilter.vue'
 import FuzzySearch from '../../../components/FuzzySearch.vue'
 import AiChatDrawer from '../../../components/AiChatDrawer.vue'
+import RunningTasks from '../../../components/RunningTasks.vue'
+import TaskDetailDrawer from '../../../components/TaskDetailDrawer.vue'
+import { trackTask, useTaskProgress } from '../../../hooks/useTaskProgress'
+import { formatDateTime } from '../../../utils'
+import { isBugDone, isChatReadonly, isReworkable, roundLabel } from '../../../utils/task'
 import { buildFilterParams } from '../../../config/listFilters'
 import { useListDesign } from '../../../hooks/useListDesign'
 import { userState } from '../../../store/user'
-import type { AutoFixResult, BatchFixResult, BugHistory, BugItem, BugStats, CodexDispatchItem, CodexDispatchResult, FixTask, ProjectModule } from '../../../types'
+import type { AutoFixResult, BatchFailPolicy, BatchSortPolicy, BatchFixResult, BugHistory, BugItem, BugStats, CodexDispatchItem, CodexDispatchResult, FixTask, ProjectModule } from '../../../types'
 
 const canManage = computed(() => ['admin', 'manager'].includes(userState.user?.role || ''))
 const { settings, columns, filters, filterSettings, fuzzySettings } = useListDesign('bugs')
@@ -629,9 +633,7 @@ const historyProgress = ref<{ running: boolean; total: number; done: number; row
 const pullingAllHistory = ref(false)
 let historyProgressTimer: ReturnType<typeof setInterval> | null = null
 const autoFixingId = ref<number | null>(null)
-const autoFixResult = ref<AutoFixResult | null>(null)
-const autoFixElapsed = ref(0)
-let autoFixTimer: ReturnType<typeof setInterval> | null = null
+const taskDetailRef = ref<InstanceType<typeof TaskDetailDrawer> | null>(null)
 const reworkVisible = ref(false)
 const reworkTarget = ref<FixTask | null>(null)
 const reworkingTaskId = ref<number | null>(null)
@@ -672,6 +674,14 @@ const selectedBugs = ref<BugItem[]>([])
 const batchDialogVisible = ref(false)
 const batchAcceptance = ref('')
 const batchName = ref('')
+const batchFailPolicy = ref<BatchFailPolicy>('CONTINUE')
+const batchSortPolicy = ref<BatchSortPolicy>('PRIORITY')
+const batchDoneCount = computed(() => selectedBugs.value.filter(b => isBugDone(b.fixStatus)).length)
+/** 与后端 FixGate.priorityRank 保持一致，仅用于预览执行顺序 */
+const PRIORITY_RANK: Record<string, number> = { 紧急: 0, 最高: 0, P0: 0, 高: 1, 1: 1, P1: 1, HIGH: 1, 中: 2, 2: 2, P2: 2, MEDIUM: 2, 低: 3, 3: 3, P3: 3, LOW: 3, 4: 4, 最低: 4, P4: 4 }
+const priorityRank = (b: BugItem) => PRIORITY_RANK[(b.priority || '').trim().toUpperCase()] ?? 9
+const batchPreview = computed(() => batchSortPolicy.value === 'PRIORITY'
+  ? [...selectedBugs.value].sort((a, b) => priorityRank(a) - priorityRank(b)) : selectedBugs.value)
 const batchStarting = ref(false)
 const batchProgressVisible = ref(false)
 const batchDetail = ref<BatchFixResult | null>(null)
@@ -696,8 +706,8 @@ const lastDispatchId = ref<number | null>(null)
 let dispatchPollTimer: ReturnType<typeof setInterval> | null = null
 const dispatchRunning = computed(() => dispatchDetail.value?.plan.status === 'RUNNING')
 
-function openChat(taskId: number | null, chatId?: string) {
-  chatDrawerRef.value?.open(taskId, chatId)
+function openChat(taskId: number | null, chatId?: string, readonly = false) {
+  chatDrawerRef.value?.open(taskId, chatId, readonly)
 }
 
 function onSelectionChange(rows: BugItem[]) {
@@ -706,6 +716,9 @@ function onSelectionChange(rows: BugItem[]) {
 
 function openBatchFix() {
   if (!selectedBugs.value.length || batchRunning.value) return
+  // 保留勾选的行可能是刷新前的旧数据，用当前列表更新状态
+  const fresh = new Map(bugs.value.map(b => [b.id, b]))
+  selectedBugs.value = selectedBugs.value.map(b => fresh.get(b.id) || b)
   batchAcceptance.value = ''
   batchName.value = ''
   batchDialogVisible.value = true
@@ -717,13 +730,12 @@ async function submitBatchFix() {
   try {
     const bugIds = selectedBugs.value.map(b => b.id)
     const acceptance = batchAcceptance.value.split('\n').map(s => s.trim()).filter(Boolean)
-    const res = await batchFixBug(bugIds, acceptance, batchName.value.trim())
+    const res = await batchFixBug(bugIds, acceptance, batchName.value.trim(), batchFailPolicy.value, batchSortPolicy.value)
     lastBatchId.value = res.data?.batch?.id ?? null
     batchDialogVisible.value = false
     ElMessage.success(`已提交 ${bugIds.length} 条缺陷，后台开始串行修复`)
     if (lastBatchId.value) {
       await openBatchProgress(lastBatchId.value)
-      startBatchPolling()
     }
     await load()
   } catch (e: unknown) {
@@ -931,13 +943,6 @@ function dispatchGroups(): Array<{ batchNo: number; moduleName: string; titleGro
   return Array.from(map.values()).sort((a, b) => a.batchNo - b.batchNo)
 }
 
-/** 与缺陷列表「编号」列保持同一口径：优先禅道编号 sourceBugId，其次本地主键 */
-function bugNo(id?: number | null): number | string {
-  if (id == null) return '-'
-  const found = [current.value, ...selectedBugs.value, ...bugs.value].find(b => b && b.id === id)
-  return found?.sourceBugId ?? id
-}
-
 function batchPercent(): number {
   const b = batchDetail.value?.batch
   if (!b || !b.total) return 0
@@ -945,10 +950,10 @@ function batchPercent(): number {
 }
 
 function batchStatusLabel(status: string): string {
-  return ({ RUNNING: '执行中', COMPLETED: '已完成', CANCELLED: '已取消' } as Record<string, string>)[status] || status
+  return ({ RUNNING: '执行中', COMPLETED: '已完成', CANCELLED: '已取消', INTERRUPTED: '已中断' } as Record<string, string>)[status] || status
 }
 function batchStatusTag(status: string): string {
-  return ({ RUNNING: 'primary', COMPLETED: 'success', CANCELLED: 'info' } as Record<string, string>)[status] || 'info'
+  return ({ RUNNING: 'primary', COMPLETED: 'success', CANCELLED: 'info', INTERRUPTED: 'warning' } as Record<string, string>)[status] || 'info'
 }
 function itemStatusLabel(status: string): string {
   return ({
@@ -976,31 +981,21 @@ const statuses = [
   { value: 'IGNORED', label: '已忽略' }
 ]
 
-const statusLabels: Record<string, string> = Object.fromEntries(statuses.map(s => [s.value, s.label]))
+const statusLabels: Record<string, string> = { ...Object.fromEntries(statuses.map(s => [s.value, s.label])), CANCELLED: '已取消', SUPERSEDED: '已替代', CREATED: '已创建' }
 const filterValues = ref<Record<string, unknown>>({})
 
 const route = useRoute()
 const router = useRouter()
 
-/** 当前项目由 URL 的 moduleId 决定（从项目入口页点击卡片进入） */
-const currentModuleId = computed<number | ''>(() => {
-  const raw = route.query.moduleId
-  return raw ? Number(raw) : ''
-})
+/** 当前项目由 URL 的 moduleId 决定。页面按完整地址缓存，切换页签时沿用创建时的项目 */
+const ownModuleId = route.query.moduleId ? Number(route.query.moduleId) : ''
+const currentModuleId = computed<number | ''>(() => ownModuleId)
+const ownResolveStatus = ['SOLVED', 'UNSOLVED'].includes(String(route.query.resolveStatus)) ? String(route.query.resolveStatus) : ''
 const currentModule = computed(() => modules.value.find(m => m.id === currentModuleId.value))
 
 function backToProjects() {
   void router.push({ path: '/projects' })
 }
-
-// URL 上的项目变化时，同步到筛选条件并刷新；为空则查看全部（初始值在 onMounted 中设置）
-watch(
-  () => route.query.moduleId,
-  moduleId => {
-    filterValues.value = { ...filterValues.value, moduleId: moduleId ? Number(moduleId) : '' }
-    reload()
-  }
-)
 
 const query = reactive({
   pageNum: 1,
@@ -1060,6 +1055,46 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+/** 后台刷新列表和已打开的详情，不显示加载遮罩 */
+async function refreshQuietly() {
+  try {
+    const params = { ...buildFilterParams(filterValues.value), keyword: fuzzyKeyword.value, ...query }
+    const [listRes, statsRes] = await Promise.all([getBugs(params), getBugStats(params)])
+    bugs.value = listRes.data.records || []
+    total.value = listRes.data.total || 0
+    if (statsRes.data) stats.value = statsRes.data
+    if (detailVisible.value && current.value) {
+      const id = current.value.id
+      const [bugRes, tasksRes] = await Promise.all([getBug(id), getBugTasks(id)])
+      if (current.value?.id === id) {
+        if (bugRes.data) current.value = { ...current.value, fixStatus: bugRes.data.fixStatus }
+        bugTasks.value = tasksRes.data || []
+      }
+    }
+  } catch {
+    // 后台刷新失败时保留当前列表
+  }
+}
+
+const { live: liveTasks, now } = useTaskProgress(refreshQuietly)
+const liveBugIds = computed(() => new Set(liveTasks.value.map(p => p.bugId)))
+let activated = false
+onActivated(() => {
+  if (activated) void refreshQuietly()
+  activated = true
+})
+
+async function reopen(bug: BugItem) {
+  try {
+    await ElMessageBox.confirm('重新打开后，该缺陷恢复为待处理，可以再次发起修复。此操作只修改本地状态，不会同步到禅道。', '重新打开缺陷', { type: 'warning', confirmButtonText: '重新打开', cancelButtonText: '取消' })
+  } catch {
+    return
+  }
+  await reopenBug(bug.id)
+  ElMessage.success('缺陷已重新打开')
+  await refreshQuietly()
 }
 
 /** 统计卡点击：按禅道双维度的某一维度筛选，再次点击取消 */
@@ -1230,44 +1265,35 @@ function apiError(e: unknown): string {
   return err.response?.data?.message || err.message || '请求失败'
 }
 
+async function afterSubmit(data: AutoFixResult) {
+  if (data?.async) {
+    ElMessage.success(data.message || '已提交后台执行')
+    await trackTask(data.task.id)
+  } else if (data?.execSucceeded || data?.testPassed) {
+    ElMessage.success(data.message)
+  } else {
+    ElMessage.warning(data?.message || '修复已执行，需人工复核')
+  }
+  await refreshQuietly()
+}
+
 async function autoFix(bug: BugItem) {
-  if (autoFixingId.value !== null || reworkingTaskId.value !== null) return
+  if (autoFixingId.value !== null) return
   autoFixingId.value = bug.id
-  autoFixElapsed.value = 0
-  const startedAt = Date.now()
-  autoFixTimer = setInterval(() => {
-    autoFixElapsed.value = Math.floor((Date.now() - startedAt) / 1000)
-  }, 1000)
   try {
     const res = await autoFixBug(bug.id)
-    autoFixResult.value = res.data
-    if (res.data?.execSucceeded || res.data?.testPassed) {
-      ElMessage.success(`自动修复完成：${res.data.message}`)
-    } else {
-      ElMessage.warning(res.data?.message || '自动修复已执行，需人工复核')
-    }
-    await load()
-    if (detailVisible.value && current.value?.id === bug.id) {
-      const tasksRes = await getBugTasks(bug.id)
-      bugTasks.value = tasksRes.data || []
-    }
-    // 修复完成后自动弹出 AI 对话窗口，展示改动并支持继续补充条件
-    if (res.data?.task?.id) {
-      openChat(res.data.task.id, res.data.chatId)
-    }
+    await afterSubmit(res.data)
+    // 后端仍按同步方式执行时，沿用原来的行为：完成后打开 AI 对话
+    if (!res.data?.async && res.data?.task?.id) openChat(res.data.task.id, res.data.chatId)
   } catch (e: unknown) {
     ElMessage.error(apiError(e))
   } finally {
-    if (autoFixTimer !== null) {
-      clearInterval(autoFixTimer)
-      autoFixTimer = null
-    }
     autoFixingId.value = null
   }
 }
 
 function openRework(task: FixTask) {
-  if (autoFixingId.value !== null || reworkingTaskId.value !== null) return
+  if (reworkingTaskId.value !== null) return
   reworkTarget.value = task
   reworkForm.comment = ''
   reworkForm.acceptance = ''
@@ -1275,38 +1301,18 @@ function openRework(task: FixTask) {
 }
 
 async function submitRework() {
-  if (!reworkTarget.value || reworkingTaskId.value !== null || autoFixingId.value !== null) return
-  const sourceTaskId = reworkTarget.value.id
-  reworkingTaskId.value = sourceTaskId
-  autoFixElapsed.value = 0
-  const startedAt = Date.now()
-  autoFixTimer = setInterval(() => {
-    autoFixElapsed.value = Math.floor((Date.now() - startedAt) / 1000)
-  }, 1000)
+  if (!reworkTarget.value || reworkingTaskId.value !== null) return
+  reworkingTaskId.value = reworkTarget.value.id
   try {
-    const res = await reworkTask(sourceTaskId, {
+    const res = await reworkTask(reworkTarget.value.id, {
       comment: reworkForm.comment.trim() || '上一轮修复未通过，请沿用同一 AI 会话继续修正',
       acceptance: reworkForm.acceptance.split('\n').map(s => s.trim()).filter(Boolean)
     })
-    autoFixResult.value = res.data
     reworkVisible.value = false
-    if (res.data?.execSucceeded || res.data?.testPassed) {
-      ElMessage.success(`重新修改完成：${res.data.message}`)
-    } else {
-      ElMessage.warning(res.data?.message || '重新修改已执行，需人工复核')
-    }
-    await load()
-    if (detailVisible.value && current.value) {
-      const tasksRes = await getBugTasks(current.value.id)
-      bugTasks.value = tasksRes.data || []
-    }
+    await afterSubmit(res.data)
   } catch (e: unknown) {
     ElMessage.error(apiError(e))
   } finally {
-    if (autoFixTimer !== null) {
-      clearInterval(autoFixTimer)
-      autoFixTimer = null
-    }
     reworkingTaskId.value = null
   }
 }
@@ -1331,18 +1337,38 @@ onMounted(async () => {
   const res = await getModules()
   modules.value = res.data || []
   // 以 URL 上的 moduleId 作为初始筛选条件（从项目入口页点击进入）
-  const moduleId = route.query.moduleId
-  if (moduleId) {
-    filterValues.value = { ...filterValues.value, moduleId: Number(moduleId) }
+  if (ownModuleId) {
+    filterValues.value = { ...filterValues.value, moduleId: ownModuleId }
   }
+  if (ownResolveStatus) {
+    filterValues.value = { ...filterValues.value, resolveStatus: ownResolveStatus }
+  }
+  void restoreLastBatch()
   await load()
 })
 
+/** 刷新页面后仍可查看最近一次批次；一天内仍在执行的批次继续跟踪 */
+async function restoreLastBatch() {
+  try {
+    const latest = (await listBatchFix()).data?.[0]
+    if (!latest || lastBatchId.value) return
+    lastBatchId.value = latest.id
+    const created = new Date(formatDateTime(latest.createdAt).replace(' ', 'T')).getTime()
+    if (latest.status === 'RUNNING' && Date.now() - created < 24 * 3600 * 1000) {
+      await refreshBatch()
+      if (batchRunning.value && !unmounted) startBatchPolling()
+    }
+  } catch {
+    // 不影响缺陷列表
+  }
+}
+
+let unmounted = false
 onUnmounted(() => {
+  unmounted = true
   stopBatchPolling()
   stopDispatchPolling()
   stopHistoryProgressPoll()
-  if (autoFixTimer !== null) clearInterval(autoFixTimer)
 })
 </script>
 
@@ -1495,9 +1521,6 @@ onUnmounted(() => {
 }
 .batch-empty {
   margin-top: 40px;
-}
-.autofix-running {
-  margin: 10px 0 14px;
 }
 .stats-grid {
   display: grid;

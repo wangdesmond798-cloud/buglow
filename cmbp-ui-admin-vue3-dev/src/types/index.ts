@@ -199,9 +199,82 @@ export interface FixTask {
   baseBranch?: string
   workBranch?: string
   chatId?: string
+  /** 本轮任务使用的 AI Provider：cursor / orca */
+  aiProvider?: string
   acceptance?: string
   timeoutAt?: string
   createdAt?: string
+  /** 本机有该任务的改动快照，可以取消修改 */
+  cancelable?: boolean
+  bugTitle?: string
+  bugFixStatus?: string
+  /** 同一缺陷下的第几轮 */
+  round?: number
+  totalRounds?: number
+  supersededBy?: number | null
+  /** 本机后台执行状态 */
+  runState?: 'QUEUED' | 'RUNNING' | null
+}
+
+export interface ReviewPackage {
+  summary: string
+  files: string[]
+  filesSource: 'result' | 'summary' | 'none'
+  risks: string[]
+  testPoints: string[]
+  checks: { id: string; text: string; checked: boolean }[]
+}
+
+export interface TaskComment {
+  id: number
+  taskId: number
+  kind: 'COMMENT' | 'APPROVE' | 'FORCE_APPROVE' | 'REJECT' | 'REWORK' | 'SYSTEM'
+  author?: string
+  content?: string
+  createdAt?: string
+}
+
+export interface TaskDetail {
+  task: FixTask
+  result: FixResult | null
+  reviewPackage?: ReviewPackage | null
+  comments?: TaskComment[]
+}
+
+export interface TaskProgress {
+  taskId: number
+  bugId?: number
+  sourceBugId?: number | null
+  bugTitle?: string
+  state: 'QUEUED' | 'RUNNING' | 'DONE'
+  rework?: boolean
+  ahead?: number
+  startedAt?: number | null
+  finishedAt?: number | null
+  succeeded?: boolean | null
+  message?: string | null
+  latestStep?: string | null
+  steps: { at: number; text: string }[]
+}
+
+export interface ReviewRequest {
+  approved: boolean
+  comment?: string
+  checks?: string[]
+  force?: boolean
+}
+
+export type BatchFailPolicy = 'CONTINUE' | 'STOP'
+export type BatchSortPolicy = 'PRIORITY' | 'SELECTED'
+
+/** 取消本轮修改的预览与执行结果 */
+export interface CancelChangesResult {
+  taskId: number
+  workspace?: string
+  allowed: boolean
+  message?: string
+  token?: string
+  files: { path: string; action: 'RESTORE' | 'DELETE' | 'RECREATE'; conflict?: string | null }[]
 }
 
 export interface FixResult {
@@ -230,6 +303,8 @@ export interface AutoFixResult {
   execSucceeded?: boolean
   /** Cursor 会话 ID，用于打开对话窗口并续聊 */
   chatId?: string
+  /** 已转入后台执行 */
+  async?: boolean
 }
 
 /** 批量修复批次 */
@@ -250,6 +325,8 @@ export interface FixBatch {
   acceptance?: string
   createdAt?: string
   finishedAt?: string
+  failPolicy?: BatchFailPolicy | null
+  sortPolicy?: BatchSortPolicy | null
 }
 
 /** 批量修复批次中的单个缺陷项 */
@@ -344,7 +421,7 @@ export interface CodexDispatchResult {
 export interface FixChatMessage {
   id: number
   taskId: number
-  role: 'USER' | 'ASSISTANT' | 'SYSTEM'
+  role: 'USER' | 'ASSISTANT' | 'SYSTEM' | 'STEP'
   content?: string
   changedFiles?: string
   execSucceeded?: boolean

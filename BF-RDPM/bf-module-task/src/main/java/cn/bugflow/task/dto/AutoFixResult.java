@@ -25,4 +25,8 @@ public class AutoFixResult {
     private Boolean execSucceeded;
     /** Cursor 会话 ID，用于打开对话窗口并续聊 */
     private String chatId;
+    /** 已转入后台执行，结果需稍后查询 */
+    private Boolean async;
+    /** 因 AI 额度用尽而失败 */
+    private Boolean quotaExhausted;
 }

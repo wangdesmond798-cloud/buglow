@@ -24,6 +24,7 @@ public class FixTaskTimeoutJobHandler implements JobHandler {
     private final FixTaskMapper taskMapper;
     private final BugMapper bugMapper;
     private final NotifyService notifyService;
+    private final cn.bugflow.task.service.TaskService taskService;
 
     @Override
     public String name() {
@@ -35,6 +36,10 @@ public class FixTaskTimeoutJobHandler implements JobHandler {
         List<FixTask> tasks = taskMapper.selectList(Wrappers.<FixTask>lambdaQuery()
                 .in(FixTask::getStatus, ACTIVE)
                 .lt(FixTask::getTimeoutAt, LocalDateTime.now()));
+        if (tasks != null) {
+            // 本机仍在执行的任务（如自动重试拉长了耗时）不退回，等执行结束写回结果
+            tasks = tasks.stream().filter(t -> !taskService.isRunning(t.getId())).toList();
+        }
         if (tasks == null || tasks.isEmpty()) {
             return "没有超时的修复任务";
         }

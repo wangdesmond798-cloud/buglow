@@ -146,7 +146,7 @@
             </div>
             <div class="ai-panel">
               <h4>AI 热切换</h4>
-              <p class="form-hint">改这里即可换 Provider，保存后无需重启本机后端，下一轮「一键修复 / 继续修复」就会用新的 Provider。</p>
+              <p class="form-hint">改这里即可换 Provider，保存后无需重启本机后端，下一轮「一键修复 / 继续修复」就会用新的 Provider。选择 Orca ADE 时，所有缺陷统一由 Orca 统筹隔离工作树，由 Codex 无头决策者按缺陷特征从 <code>agentPool</code> 判断执行 Agent，并在工作树内以该 Agent 的无头 CLI 执行；额度/积分不足会自动冷却并切换候选 Agent。需本机已启动 Orca 桌面端（未注册到 PATH 时会自动探测安装目录自带 CLI），且项目仓库已在 Orca 中登记（或通过 <code>ORCA_REPO</code> 指定）。</p>
               <el-alert type="info" :closable="false" show-icon class="ai-current">
                 当前默认 AI：<strong>{{ currentProviderLabel }}</strong>
               </el-alert>

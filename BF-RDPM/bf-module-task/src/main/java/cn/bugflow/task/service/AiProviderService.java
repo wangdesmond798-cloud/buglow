@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * AI Provider 控制台服务。
@@ -50,6 +51,20 @@ public class AiProviderService {
     private String defaultPython;
     @Value("${ai.cursor.model:composer-2.5}")
     private String defaultModel;
+    @Value("${ai.orca.command:orca}")
+    private String defaultOrcaCommand;
+    @Value("${ai.orca.agent:auto}")
+    private String defaultOrcaAgent;
+    @Value("${ai.orca.agent-pool:cursor}")
+    private String defaultOrcaAgentPool;
+    @Value("${ai.orca.coordinator-agent:codex}")
+    private String defaultOrcaCoordinatorAgent;
+    @Value("${ai.orca.coordinator-command:}")
+    private String defaultOrcaCoordinatorCommand;
+    @Value("${ai.orca.worktree-prefix:bugflow-fix}")
+    private String defaultOrcaWorktreePrefix;
+    @Value("${ai.orca.setup:skip}")
+    private String defaultOrcaSetup;
 
     /** 列表展示：附带合并本机覆盖后的生效配置 */
     public List<AiProvider> list() {
@@ -93,6 +108,14 @@ public class AiProviderService {
                 return Boolean.parseBoolean(env.trim());
             }
             return Boolean.TRUE.equals(cursor.getEnabled()) || "1".equals(String.valueOf(cursor.getEnabled()));
+        }
+        if ("orca".equalsIgnoreCase(code)) {
+            AiProvider orca = get("orca");
+            String env = System.getenv("ORCA_ENABLED");
+            if (StringUtils.hasText(env)) {
+                return Boolean.parseBoolean(env.trim());
+            }
+            return orca != null && (Boolean.TRUE.equals(orca.getEnabled()) || Integer.valueOf(1).equals(orca.getEnabled()));
         }
         AiProvider provider = get(code);
         return provider != null && (Boolean.TRUE.equals(provider.getEnabled()) || Integer.valueOf(1).equals(provider.getEnabled()));
@@ -229,11 +252,59 @@ public class AiProviderService {
             }
             result.put("pythonPath", python);
             result.put("bridgeScript", bridge);
+        } else if ("orca".equalsIgnoreCase(provider.getCode())) {
+            String command = OrcaCliExecutor.resolveCommand(text(cfg, "command"));
+            String agent = text(cfg, "agent");
+            String repo = text(cfg, "repo");
+            result.put("command", command);
+            result.put("agent", agent);
+            result.put("repo", repo);
+            result.put("ok", false);
+            result.put("message", "未检测到 Orca 运行时");
+            try {
+                java.util.List<String> cmd = new java.util.ArrayList<>();
+                cmd.add(command);
+                cmd.add("status");
+                cmd.add("--json");
+                Process process = new ProcessBuilder(OrcaCliExecutor.wrapCommand(cmd))
+                        .redirectErrorStream(true).start();
+                String out = OrcaCliExecutor.decodeOutput(process.getInputStream().readAllBytes()).trim();
+                boolean finished = process.waitFor(20, TimeUnit.SECONDS);
+                if (!finished) {
+                    process.destroyForcibly();
+                    result.put("message", "orca status 超时（20 秒），请确认 Orca 桌面应用已启动");
+                } else if (process.exitValue() != 0) {
+                    result.put("message", "orca status 返回错误：" + truncateForTest(out));
+                } else if (!OrcaCliExecutor.isRuntimeReady(out)) {
+                    result.put("message", "已找到 Orca CLI，但 Orca 运行时未启动；请双击桌面 Orca 图标启动应用（或运行 orca open / orca serve）后再检测");
+                } else {
+                    result.put("ok", true);
+                    List<String> agentPool = cn.bugflow.task.service.OrcaAgentRouter.parsePool(cfg);
+                    String coordinator = text(cfg, "coordinatorAgent");
+                    String decisionMode = StringUtils.hasText(coordinator)
+                            && !"none".equalsIgnoreCase(coordinator.trim())
+                            && !"off".equalsIgnoreCase(coordinator.trim())
+                            ? coordinator.trim() + " 决策" : "规则路由";
+                    String routing = "auto".equalsIgnoreCase(agent == null ? "" : agent.trim())
+                            ? "自动路由（候选：" + (agentPool.isEmpty() ? "Orca 已安装 Agent" : String.join("/", agentPool)) + "）"
+                            : "固定 Agent：" + agent;
+                    result.put("message", "Orca 运行时可用（" + decisionMode + "，" + routing + "，仓库："
+                            + (repo == null ? "未指定，使用当前 worktree" : repo) + "）");
+                }
+            } catch (Exception e) {
+                result.put("message", "无法执行 orca status：" + e.getMessage()
+                        + "（请确认已安装 Orca 桌面端，或通过 ORCA_COMMAND 配置 orca.exe 完整路径）");
+            }
         } else {
             result.put("ok", isEnabled(provider.getCode()));
             result.put("message", isEnabled(provider.getCode()) ? "已启用" : "未启用");
         }
         return result;
+    }
+
+    private String truncateForTest(String text) {
+        if (text == null) return "";
+        return text.length() <= 400 ? text : text.substring(0, 400) + "...";
     }
 
     /** 合并本机环境变量覆盖；返回是否发生覆盖 */
@@ -259,6 +330,18 @@ public class AiProviderService {
             overridden |= override(node, "command", env("CODEX_COMMAND"), null);
             overridden |= override(node, "timeoutSeconds", env("CODEX_TIMEOUT"), null);
             overridden |= override(node, "sandbox", env("CODEX_SANDBOX"), null);
+        } else if ("orca".equalsIgnoreCase(provider.getCode())) {
+            overridden |= override(node, "command", env("ORCA_COMMAND"), defaultOrcaCommand);
+            overridden |= override(node, "agent", env("ORCA_AGENT"), defaultOrcaAgent);
+            overridden |= override(node, "repo", env("ORCA_REPO"), null);
+            overridden |= override(node, "worktreePrefix", env("ORCA_WORKTREE_PREFIX"), defaultOrcaWorktreePrefix);
+            overridden |= override(node, "setup", env("ORCA_SETUP"), defaultOrcaSetup);
+            overridden |= override(node, "timeoutSeconds", env("ORCA_TIMEOUT"), null);
+            overridden |= applyAgentPool(node, env("ORCA_AGENT_POOL"), defaultOrcaAgentPool);
+            overridden |= override(node, "coordinatorAgent", env("ORCA_COORDINATOR_AGENT"), defaultOrcaCoordinatorAgent);
+            overridden |= override(node, "coordinatorCommand", env("ORCA_COORDINATOR_COMMAND"), defaultOrcaCoordinatorCommand);
+            overridden |= override(node, "cursorCommand", env("ORCA_CURSOR_COMMAND"), null);
+            overridden |= override(node, "codexCommand", env("ORCA_CODEX_COMMAND"), null);
         }
         try {
             provider.setEffectiveConfigJson(objectMapper.writeValueAsString(node));
@@ -266,6 +349,28 @@ public class AiProviderService {
             provider.setEffectiveConfigJson(provider.getConfigJson());
         }
         provider.setEffectiveSource(overridden ? "env" : "db");
+    }
+
+    /** 把逗号分隔的 Agent 候选池配置写入 JSON 数组；留空表示不限制，使用 Orca 已安装列表 */
+    private boolean applyAgentPool(ObjectNode node, String envValue, String defaultValue) {
+        boolean fromEnv = StringUtils.hasText(envValue);
+        // 控制台已显式配置候选池时，环境变量未设置则不覆盖数据库配置
+        if (!fromEnv && node.has("agentPool")) {
+            return false;
+        }
+        String value = fromEnv ? envValue.trim() : defaultValue;
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+        if (StringUtils.hasText(value)) {
+            for (String part : value.split("[,，\\s]+")) {
+                if (StringUtils.hasText(part.trim())) {
+                    ids.add(part.trim());
+                }
+            }
+        }
+        com.fasterxml.jackson.databind.node.ArrayNode pool = objectMapper.createArrayNode();
+        ids.forEach(pool::add);
+        node.set("agentPool", pool);
+        return StringUtils.hasText(envValue);
     }
 
     private boolean override(ObjectNode node, String key, String envValue, String defaultValue) {

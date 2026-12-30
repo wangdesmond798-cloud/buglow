@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class CursorCliExecutor {
+public class CursorCliExecutor implements AiExecutor {
 
     /** 与 ZentaoImageService / FileController 保持同一本机截图目录 */
     private static final Pattern STEP_IMAGE = Pattern.compile("/api/files/zentao/([A-Za-z0-9._-]+)");
@@ -54,8 +54,39 @@ public class CursorCliExecutor {
     private final BugHistoryMapper bugHistoryMapper;
     private final SharedImageService sharedImageService;
 
+    /** 当前线程上接收执行步骤的回调；设置后改用 stream-json 输出 */
+    private final ThreadLocal<AiStepListener> listener = new ThreadLocal<>();
+
+    /** 兼容旧引用：步骤回调与编辑文件收集统一收敛到 AiStepListener */
+    public static final class Listener extends AiStepListener {
+        public Listener(java.util.function.Consumer<String> onStep) {
+            super(onStep);
+        }
+    }
+
+    @Override
+    public void listen(AiStepListener l) {
+        if (l == null) {
+            listener.remove();
+        } else {
+            listener.set(l);
+        }
+    }
+
+    @Override
+    public String code() {
+        return "cursor";
+    }
+
+    @Override
     public boolean isEnabled() {
         return providerService.isEnabled("cursor");
+    }
+
+    /** AiExecutor 统一入口：Cursor 会话与具体工作目录无关，直接委托无参 createChat */
+    @Override
+    public String createChat(FixTask task, Bug bug, String workspace) {
+        return createChat();
     }
 
     public String execute(FixTask task, Bug bug) {
@@ -63,6 +94,7 @@ public class CursorCliExecutor {
     }
 
     /** 首轮修复或续轮对话：chatId 非空时用 --resume 续接同一会话，Cursor 保留上下文 */
+    @Override
     public String execute(FixTask task, Bug bug, String chatId) {
         if (!isEnabled()) {
             return "AI 执行器未启用（可在「系统管理 → AI Provider」开启 cursor，或设置 CURSOR_ENABLED=true）";
@@ -226,6 +258,7 @@ public class CursorCliExecutor {
     }
 
     /** 对话追问：把用户本轮输入直接发给 Cursor，在当前会话上下文中继续修改 */
+    @Override
     public String chat(FixTask task, String userMessage) {
         if (!isEnabled()) {
             return "AI 执行器未启用（可在「系统管理 → AI Provider」开启 cursor）";
@@ -327,6 +360,7 @@ public class CursorCliExecutor {
         }
     }
 
+    @Override
     public String run(String prompt, String workspaceOverride, String chatId) {
         if (!isEnabled()) {
             return "AI 执行器未启用";
@@ -346,6 +380,13 @@ public class CursorCliExecutor {
         boolean useBridge = StringUtils.hasText(bridge);
         List<String> cmd = useBridge ? buildBridgeCommand(prompt, effectiveWorkspace, chatId, cfg, timeout)
                 : buildDirectCommand(prompt, chatId, cfg);
+        AiStepListener l = listener.get();
+        boolean stream = l != null && (!useBridge || supportsStream(bridge));
+        if (stream) {
+            cmd.set(cmd.indexOf("--output-format") + 1, "stream-json");
+        } else if (l != null) {
+            l.accept("AI 正在执行（当前 bridge 脚本不支持实时步骤）");
+        }
         log.info("调用 Cursor {} 工作副本={} 模型={} 会话={}", useBridge ? "bridge 模式" : "直连模式",
                 effectiveWorkspace, providerService.text(cfg, "model"),
                 chatId == null || chatId.isBlank() ? "新建" : chatId);
@@ -355,7 +396,21 @@ public class CursorCliExecutor {
                     .directory(Path.of(effectiveWorkspace).toFile())
                     .redirectErrorStream(true);
             Process process = pb.start();
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            String output;
+            if (stream) {
+                CursorStream parser = new CursorStream(Path.of(effectiveWorkspace).toAbsolutePath().normalize().toString(), l);
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        parser.accept(line);
+                    }
+                }
+                parser.editedFiles().forEach(l::edited);
+                output = parser.output();
+            } else {
+                output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            }
             if (!process.waitFor(timeout, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 throw new BizException("Cursor 执行超时（" + timeout + " 秒）");
@@ -372,6 +427,15 @@ public class CursorCliExecutor {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BizException("Cursor 执行被中断");
+        }
+    }
+
+    /** 旧版 bridge 脚本可能不接受 stream-json，此时继续用 json */
+    private boolean supportsStream(String bridge) {
+        try {
+            return new String(Files.readAllBytes(Path.of(bridge)), StandardCharsets.UTF_8).contains("stream-json");
+        } catch (IOException e) {
+            return false;
         }
     }
 

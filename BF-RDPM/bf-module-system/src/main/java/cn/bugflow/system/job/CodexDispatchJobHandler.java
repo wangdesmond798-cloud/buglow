@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 /**
- * 定时任务：Codex 按模块分批给 Cursor 分配修复任务。
+ * 定时任务：Orca 统筹分批派单（Codex 决策者分批，Orca 建隔离工作树并选定执行 Agent）。
  * 在「系统管理 → 定时任务」中新建任务，选择 handlerName = codexDispatchJob 并配置 CRON 即可自动派单。
  * 处理器参数可留空，或填 JSON（如 {"acceptance":"修复后补充单元测试","titleKeywords":"学协会管理,成果库","titleLevel":2}），也可直接填纯文本验收标准。
  */
@@ -58,7 +58,7 @@ public class CodexDispatchJobHandler implements JobHandler {
             }
         }
         CodexDispatchResult result = codexDispatchService.create(req);
-        return "Codex 按模块派单完成：计划 #" + result.getPlan().getId() + "，" + result.getPlan().getSummary()
+        return "Orca 统筹派单完成：计划 #" + result.getPlan().getId() + "，" + result.getPlan().getSummary()
                 + "，共 " + result.getPlan().getTotal() + " 条缺陷 / " + result.getPlan().getBatchCount() + " 批";
     }
 }

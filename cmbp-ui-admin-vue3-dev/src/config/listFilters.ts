@@ -85,7 +85,9 @@ export const TASK_STATUS_OPTIONS: FilterOption[] = [
   { value: 'REVIEWING', label: '本地已修复' },
   { value: 'FIXED', label: '已修复' },
   { value: 'FAILED', label: '失败' },
-  { value: 'PENDING', label: '待处理' }
+  { value: 'PENDING', label: '待处理' },
+  { value: 'SUPERSEDED', label: '已替代' },
+  { value: 'CANCELLED', label: '已取消' }
 ]
 
 /** 全局高级筛选项：一次配置，各列表按自己支持的字段套用 */

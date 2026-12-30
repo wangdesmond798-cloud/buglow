@@ -44,4 +44,10 @@ public class FixBatch {
     private String acceptance;
     private LocalDateTime createdAt;
     private LocalDateTime finishedAt;
+    /** CONTINUE / STOP，存于 fix_batch_extra */
+    @TableField(exist = false)
+    private String failPolicy;
+    /** PRIORITY / SELECTED，存于 fix_batch_extra */
+    @TableField(exist = false)
+    private String sortPolicy;
 }

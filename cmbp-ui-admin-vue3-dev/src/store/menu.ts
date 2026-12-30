@@ -50,6 +50,15 @@ export async function loadMenus(force = false): Promise<SysMenu[]> {
   return menuState.value
 }
 
+export function hasMenuPath(menus: SysMenu[], path: string): boolean {
+  return menus.some(m => (m.path === path && !m.children?.length) || hasMenuPath(m.children || [], path))
+}
+
+/** 当前账号的菜单中是否有该页面，用于决定是否展示跳转入口 */
+export function canOpenMenu(path: string): boolean {
+  return import.meta.env.VITE_USE_MOCK === 'true' || hasMenuPath(menuState.value, path)
+}
+
 export function clearMenus() {
   menuState.value = []
   menuLoaded.value = false

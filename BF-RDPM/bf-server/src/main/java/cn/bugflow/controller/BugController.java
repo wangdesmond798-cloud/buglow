@@ -24,6 +24,15 @@ public class BugController {
     private final TaskService taskService;
     private final SyncService syncService;
     private final BugHistoryService bugHistoryService;
+    private final cn.bugflow.task.service.TaskProgressService progressService;
+
+    /** 重新打开已修复或已解决的缺陷（仅本地状态，不同步禅道） */
+    @PostMapping("/{id}/reopen")
+    public R<Void> reopen(@PathVariable Long id) {
+        bugService.detail(id);
+        taskService.reopenBug(id);
+        return R.ok();
+    }
 
     @GetMapping
     public R<?> list(BugQuery query) {
@@ -43,7 +52,7 @@ public class BugController {
 
     @GetMapping("/{id}/tasks")
     public R<List<FixTask>> tasks(@PathVariable Long id) {
-        return R.ok(taskService.byBug(id));
+        return R.ok(progressService.fillRunState(taskService.byBug(id)));
     }
 
     /** 禅道操作历史与评论（从本地缓存读取） */
